@@ -15,7 +15,7 @@ xisf>=1.0.1
 waitress>=3.0.2
 # Required only when ACP_SCAN_CRON is set: parses the cron expression for the
 # scheduled archive rescan thread in app.py. See docs/setup-archive.md.
-croniter>=6.2.4
+croniter>=7.0.0
 # SSH and SFTP, bundled so extensions can upload files without an ssh binary.
 paramiko>=5.1.0
 # Time zone data for the Activity tab's night rule (ACP_ACTIVITY_TZ); Windows has none of its own.
