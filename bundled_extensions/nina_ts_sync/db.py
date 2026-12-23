@@ -72,6 +72,23 @@ def assert_supported_version(conn: sqlite3.Connection) -> int:
     return version
 
 
+def new_backup_path(path: Path) -> Path:
+    """An unused sibling name, `<stem>-acpsync-<ts>-backup<suffix>`.
+
+    Two backups in one second must not share a name, or the second replaces
+    the only copy of the state before the first, so the later ones get a
+    number after the time.
+    """
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    backup_path = path.with_name(f"{path.stem}-acpsync-{stamp}-backup{path.suffix}")
+    n = 2
+    while backup_path.exists():
+        backup_path = path.with_name(
+            f"{path.stem}-acpsync-{stamp}-{n}-backup{path.suffix}")
+        n += 1
+    return backup_path
+
+
 def backup_db(db_path: Path) -> Path:
     """Copy the DB to a sibling `*-acpsync-<ts>-backup.sqlite`.
 
@@ -82,8 +99,7 @@ def backup_db(db_path: Path) -> Path:
     transaction, and Python would retry that for ever. A copy that fails part
     way is removed.
     """
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    dst = db_path.with_name(f"{db_path.stem}-acpsync-{stamp}-backup{db_path.suffix}")
+    dst = new_backup_path(db_path)
     try:
         with (contextlib.closing(open_connection(db_path)) as reader,
               contextlib.closing(sqlite3.connect(str(dst))) as copy):

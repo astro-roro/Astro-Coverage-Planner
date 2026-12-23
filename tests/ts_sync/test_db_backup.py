@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import stat
+from datetime import datetime
 
 import pytest
 
@@ -74,6 +75,44 @@ def test_a_push_that_cannot_get_the_lock_leaves_no_backup(tmp_path, monkeypatch)
     finally:
         nina.close()
     assert list(tmp_path.glob("*acpsync*")) == []
+
+
+class _FixedClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 1, 2, 3, 4, 5, tzinfo=tz)
+
+
+def test_two_pushes_in_one_second_keep_both_backups(tmp_path, monkeypatch):
+    """Rejects a name with only the second in it: the later push replaced the
+    earlier push's backup."""
+    monkeypatch.setattr(db, "datetime", _FixedClock)
+    path = make_db(28, tmp_path / "schedulerdb.sqlite")
+    with db.write_transaction(path) as (conn, first):
+        _add(conn, "First push")
+    with db.write_transaction(path) as (conn, second):
+        _add(conn, "Second push")
+    assert first != second
+    assert _names(first) == []
+    assert _names(second) == ["First push"]
+
+
+def test_a_failed_backup_leaves_the_one_from_the_same_second(tmp_path, monkeypatch):
+    """Rejects clearing up a failed copy by deleting the earlier good one."""
+    monkeypatch.setattr(db, "datetime", _FixedClock)
+    path = make_db(28, tmp_path / "schedulerdb.sqlite")
+    with db.write_transaction(path) as (_, first):
+        pass
+
+    def disk_full(*args):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(db.shutil, "copymode", disk_full)
+    with pytest.raises(OSError):
+        with db.write_transaction(path):
+            pass
+    assert list(tmp_path.glob("*acpsync*")) == [first]
+    assert _names(first) == []
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
