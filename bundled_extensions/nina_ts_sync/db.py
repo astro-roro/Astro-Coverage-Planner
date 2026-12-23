@@ -14,6 +14,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
+from urllib.parse import quote
 
 # The schema version(s) this extension is known to be compatible with.
 # Bump when we've tested against a newer TS plugin schema. Every step from 23
@@ -41,8 +42,12 @@ class SchemaVersionError(RuntimeError):
 def open_connection(db_path: Path, *, read_only: bool = False) -> sqlite3.Connection:
     """Open the DB. Always sets `busy_timeout`. Read-only uses URI mode."""
     if read_only:
+        # `#`, `?` and `%` mean something in a URI, so they are escaped. Not
+        # Path.as_uri(): for a Windows share it gives file://server/..., which
+        # SQLite refuses.
+        escaped = quote(str(db_path), safe="/\\:")
         conn = sqlite3.connect(
-            f"file:{db_path}?mode=ro", uri=True, isolation_level=None
+            f"file:{escaped}?mode=ro", uri=True, isolation_level=None
         )
     else:
         conn = sqlite3.connect(str(db_path), isolation_level=None)

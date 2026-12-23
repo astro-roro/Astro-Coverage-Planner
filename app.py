@@ -6493,7 +6493,7 @@ def api_ts_templates():
             "templates": [],
         })
     try:
-        uri = f"file:{path.as_posix()}?mode=ro"
+        uri = "file:" + urllib.parse.quote(str(path), safe="/\\:") + "?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=2.0)
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
@@ -6556,7 +6556,7 @@ def _ts_database_version(ts_db_path: str | None = None) -> str:
     if not path.exists():
         return "0"
     try:
-        uri = f"file:{path.as_posix()}?mode=ro"
+        uri = "file:" + urllib.parse.quote(str(path), safe="/\\:") + "?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=2.0)
         try:
             ver = conn.execute("PRAGMA user_version").fetchone()[0]

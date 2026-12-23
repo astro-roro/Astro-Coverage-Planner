@@ -30,6 +30,21 @@ def test_supported_version_opens_and_passes(tmp_path, version):
         conn.close()
 
 
+@pytest.mark.parametrize("folder", ["C# Projects", "100% done", "50%25 done", "José", "a b"])
+def test_a_folder_name_with_uri_characters_opens_read_only(tmp_path, folder):
+    """Rejects putting the raw path in the SQLite URI, where `#` ends it and
+    `%25` reads as `%`."""
+    (tmp_path / folder).mkdir()
+    path = make_db(28, tmp_path / folder / "schedulerdb.sqlite")
+    conn = open_connection(path, read_only=True)
+    try:
+        assert get_user_version(conn) == 28
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            conn.execute("INSERT INTO project (profileId, name) VALUES ('x', 'y')")
+    finally:
+        conn.close()
+
+
 @pytest.mark.parametrize("version", [22, 29])
 def test_unsupported_version_is_refused(tmp_path, version):
     path = make_db(version, tmp_path / "schedulerdb.sqlite")
