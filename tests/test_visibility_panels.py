@@ -51,6 +51,26 @@ class TestVisibilityPanelsHappyPath(unittest.TestCase):
         _clear_visibility_cache()
         self.client = app.test_client()
 
+    def test_a_saved_minimum_altitude_of_zero_is_used(self):
+        """Rejects reading 0 as "not set": a target that never climbs past 30
+        degrees is visible from a site with a clear horizon. A site with no
+        minimum still gets 30."""
+        for saved, used in ((0, 0.0), (None, 30.0)):
+            with self.subTest(saved=saved):
+                site = {"id": "flat", "name": "Flat", "lat": -33.87, "lon": 151.21,
+                        "elev_m": 50}
+                if saved is not None:
+                    site["min_alt_deg"] = saved
+                app_module.save_sites({"version": 1, "sites": [site]})
+                r = self.client.post(
+                    "/api/visibility/panels?site_id=flat",
+                    json={"panels": [{"ra_deg": 100.0, "dec_deg": 35.0}], "year": 2026})
+                self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+                body = r.get_json()
+                self.assertEqual(body["site"]["min_alt_deg"], used)
+                seen = any(m["panels_visible"] for m in body["months"])
+                self.assertEqual(seen, used == 0.0)
+
     def test_2x2_mosaic_with_site_id(self):
         r = self.client.post(
             "/api/visibility/panels?site_id=test_south",

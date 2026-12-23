@@ -3184,12 +3184,13 @@ def _resolve_site_from_request() -> tuple[dict, tuple[Response, int] | None]:
         if not sdata:
             logging.info("visibility: unknown site_id %r", _safe_log(sid))
             return {}, (jsonify({"error": "unknown site_id"}), 404)
+        min_alt = sdata.get("min_alt_deg")  # 0 is a real limit, not "unset"
         return {
             "id": sid,
             "lat": float(sdata["lat"]),
             "lon": float(sdata["lon"]),
             "elev_m": float(sdata.get("elev_m") or 0.0),
-            "min_alt_deg": float(sdata.get("min_alt_deg") or 30.0),
+            "min_alt_deg": 30.0 if min_alt is None else float(min_alt),
         }, None
     return {
         "id": None,
