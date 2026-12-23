@@ -274,6 +274,19 @@ class TestAliasedStageResolution(unittest.TestCase):
                 self.assertEqual(sr, "S/T")
                 self.assertEqual(stage, expected_stage)
 
+    def test_capitalised_stage_folders_resolve_the_same(self):
+        """Rejects matching the folder as typed, which left `M31\\Master`
+        outside any session and its stages counted as separate captures."""
+        for root, sep in (("D:\\Astro\\M31", "\\"), ("/data/archive/M31", "/")):
+            buckets = [f"{root}{sep}{n}" for n in ("Calibrated", "Reg", "Masters", "Starless")]
+            with self.subTest(root=root):
+                roots = detect_wbpp_session_roots(buckets)
+                self.assertEqual(roots, {root})
+                self.assertEqual(
+                    [session_root_and_stage(b, roots) for b in buckets],
+                    [(root, "calibrated"), (root, "registered"),
+                     (root, "master"), (root, "starless")])
+
     def test_non_wbpp_alias_not_deduped(self):
         """A lone aliased folder with no session siblings is not a WBPP root."""
         roots = detect_wbpp_session_roots(["Images/cal/job_hash_a"])

@@ -2898,7 +2898,8 @@ WBPP_STAGE_SUFFIXES = _generate_stage_suffixes(WBPP_STAGE_SEQUENCE)
 
 
 def canon_stage_name(name: str) -> str:
-    """Map a folder name (lowercased) to its canonical pipeline stage."""
+    """Map a folder name, in any case, to its canonical pipeline stage."""
+    name = name.lower()
     return STAGE_FOLDER_ALIASES.get(name, name)
 
 
