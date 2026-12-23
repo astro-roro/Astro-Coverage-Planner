@@ -5119,7 +5119,8 @@ def _order_setting_error(key: str, value) -> str | None:
     return None
 
 
-@app.route("/api/projects/<project_name>/settings", methods=["PUT"])
+# A project name may hold a slash, which reaches the route already decoded.
+@app.route("/api/projects/<path:project_name>/settings", methods=["PUT"])
 @_holds_plans_lock
 def api_project_settings(project_name: str):
     """Save state, priority, minimum_time_min, filter_switch_frequency and
