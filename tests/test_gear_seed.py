@@ -17,9 +17,13 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import app as app_module  # noqa: E402
+import build_archive_manifest as bam  # noqa: E402
 from app import app  # noqa: E402
+from hours_fixtures import CAM, _master  # noqa: E402
 
 
 def _redirect_state():
@@ -90,6 +94,24 @@ class TestSeedAgainstEmptyGear(unittest.TestCase):
         gear = json.loads(app_module.GEAR_PATH.read_text(encoding="utf-8"))
         tel_names = {t["name"] for t in gear["telescopes"]}
         self.assertIn("RASA 11", tel_names)
+
+
+class TestSeedFilters(unittest.TestCase):
+    def setUp(self):
+        _redirect_state()
+
+    def test_a_camera_gets_every_filter_its_masters_used(self):
+        """Rejects suggesting only the filter behind the deepest master."""
+        filters = bam.build_filters_data([
+            _master(ncombine=120, filt="L-eXtreme", path="/extreme.xisf"),
+            _master(ncombine=240, filt="L-Ultimate", path="/ultimate.xisf"),
+        ])
+        app_module.MANIFEST_PATH.write_text(json.dumps({"targets": [{
+            "target_id": 1, "cameras": [CAM],
+            "filters": bam.emit_filters_data(filters),
+        }]}), encoding="utf-8")
+        (camera,) = app_module._extract_gear_from_manifest()["cameras"]
+        self.assertEqual(set(camera["filters"]), {"L-eXtreme", "L-Ultimate"})
 
 
 class TestSeedDedupe(unittest.TestCase):

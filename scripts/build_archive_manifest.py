@@ -1016,8 +1016,13 @@ def build_filters_data(members: list[dict]) -> dict:
                 accepted_bases.add(accepted_basis)
 
             if headline_basis == "integrated":
-                # The headline counts one master, so its breakdown does too.
-                sources[integration_master["label"]] += integrated_hours
+                # Each filter's own deepest master, because a goal named after a
+                # filter reads its hours here. With two filters in one band
+                # these add up to more than the headline, which stays one master.
+                for label in dict.fromkeys(x["label"] for x in rd["masters"]):
+                    deepest = pick_integration_master(
+                        [x for x in rd["masters"] if x["label"] == label])
+                    sources[label] += deepest["hours"]
             elif headline_basis == "captured":
                 for x in rd["captured_blocks"]:
                     sources[x["label"]] += x["hours"]
