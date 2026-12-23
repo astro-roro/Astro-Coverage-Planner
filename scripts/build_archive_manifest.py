@@ -1980,8 +1980,6 @@ def read_xisf_meta(path: Path) -> dict:
         out["colour"] = bool(str(fk("BAYERPAT") or fk("COLORTYP") or "").strip()) \
             or (bool(geom) and len(geom) >= 3 and int(geom[2]) == 3) \
             or str(img.get("colorSpace") or "").upper() == "RGB"
-        if not out["colour"] and _camera_name_is_colour(out["camera"]):
-            out["colour"] = True
         out["filter"] = canon_filter(fk("FILTER") or fk("FILTRE"))
         try:
             exp = fk("EXPTIME") or fk("EXPOSURE")
@@ -2014,6 +2012,8 @@ def read_xisf_meta(path: Path) -> dict:
         out["telescope"] = sanitize_telescope(fk("TELESCOP") or fk("INSTRUME"))
         cam_raw = str(fk("INSTRUME") or "").strip()
         out["camera"] = sanitize_camera(cam_raw) or None
+        if not out["colour"] and _camera_name_is_colour(out["camera"]):
+            out["colour"] = True
         out["imagetyp"] = str(fk("IMAGETYP") or fk("OBSTYPE") or "").strip() or None
         for src_key, dst_key, caster in (
             ("GAIN", "gain", float), ("OFFSET", "offset", float),
