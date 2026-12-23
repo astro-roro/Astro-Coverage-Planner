@@ -1016,8 +1016,8 @@ def build_filters_data(members: list[dict]) -> dict:
                 accepted_bases.add(accepted_basis)
 
             if headline_basis == "integrated":
-                for x in rd["masters"]:
-                    sources[x["label"]] += x["hours"]
+                # The headline counts one master, so its breakdown does too.
+                sources[integration_master["label"]] += integrated_hours
             elif headline_basis == "captured":
                 for x in rd["captured_blocks"]:
                     sources[x["label"]] += x["hours"]
