@@ -107,16 +107,29 @@ def _common_base_name(targets: list[Target], project_name: str) -> str:
     return prefix or project_name
 
 
+def _ra_deg_near(t: Target, ref_deg: float) -> float:
+    """A target's RA in degrees, counted on from *ref_deg* the short way
+    round, so panels either side of 0 h get continuous numbers."""
+    deg = t.ra * 15.0  # ra column is hours
+    return deg - 360.0 * round((deg - ref_deg) / 360.0)
+
+
+def _mean_ra_deg(targets: list[Target]) -> float:
+    """Mean RA of neighbouring targets, on the first one's side of 0 h."""
+    ref = targets[0].ra * 15.0
+    return sum(_ra_deg_near(t, ref) for t in targets) / len(targets)
+
+
 def _angular_sep_deg(t1: Target, t2: Target) -> float:
     """Approximate angular separation (deg) between two targets.
 
     Small-angle flat-sky approximation — accurate to ~0.1% for separations
-    under 5°, more than enough for the clustering threshold. Doesn't handle
-    RA wrap at 0/360h, but ACP mosaics are tiny relative to the wrap point.
+    under 5°, more than enough for the clustering threshold.
     """
     avg_dec = (t1.dec + t2.dec) / 2.0
     cosD = math.cos(math.radians(avg_dec))
-    d_ra_deg = abs((t1.ra - t2.ra) * 15.0) * cosD
+    ra2 = t2.ra * 15.0
+    d_ra_deg = abs(_ra_deg_near(t1, ra2) - ra2) * cosD
     d_dec = abs(t1.dec - t2.dec)
     return math.hypot(d_ra_deg, d_dec)
 
@@ -184,7 +197,7 @@ def _detect_grid(
     # local east/west scaling.
     avg_dec = sum(t.dec for t in targets) / len(targets)
     cosD = max(1e-6, math.cos(math.radians(avg_dec)))
-    avg_ra_deg = sum(t.ra * 15.0 for t in targets) / len(targets)
+    avg_ra_deg = _mean_ra_deg(targets)
     rot_rad = math.radians(targets[0].rotation or 0)
     cosR = math.cos(rot_rad)
     sinR = math.sin(rot_rad)
@@ -193,7 +206,7 @@ def _detect_grid(
     # camera frame so the grid is axis-aligned regardless of the mosaic's PA.
     pts: list[tuple[Target, float, float]] = []
     for t in targets:
-        de = ((t.ra * 15.0) - avg_ra_deg) * cosD
+        de = (_ra_deg_near(t, avg_ra_deg) - avg_ra_deg) * cosD
         dn = t.dec - avg_dec
         cx = de * cosR - dn * sinR  # camera-frame east-of-center
         cy = de * sinR + dn * cosR  # camera-frame north-of-center
@@ -257,7 +270,7 @@ def _camera_frame_xy(t: Target, avg_dec: float, avg_ra_deg: float, rot_deg: floa
     rot_rad = math.radians(rot_deg or 0)
     cosR = math.cos(rot_rad)
     sinR = math.sin(rot_rad)
-    de = ((t.ra * 15.0) - avg_ra_deg) * cosD
+    de = (_ra_deg_near(t, avg_ra_deg) - avg_ra_deg) * cosD
     dn = t.dec - avg_dec
     cx = de * cosR - dn * sinR
     cy = de * sinR + dn * cosR
@@ -291,7 +304,7 @@ def _overlap_pct_from_grid(
     # camera-frame origin is stable regardless of which corner we anchor on.
     panels = list(grid.values())
     avg_dec = sum(t.dec for t in panels) / len(panels)
-    avg_ra_deg = sum(t.ra * 15.0 for t in panels) / len(panels)
+    avg_ra_deg = _mean_ra_deg(panels)
     rot_deg = float(panels[0].rotation or 0)
 
     if cols > 1:
@@ -312,13 +325,9 @@ def _overlap_pct_from_grid(
 
 def _center_of_panels(panels: list[Target]) -> tuple[float, float]:
     """Mean RA (deg) and Dec (deg) of a panel grid — good enough for the
-    visualised plan-centre. RA averaging ignores the wrap-at-360 corner case;
-    very wide mosaics straddling 0h would be wrong, but a typical 2-3 panel
-    mosaic spans much less than that."""
-    n = len(panels)
-    ra_deg = sum(p.ra * 15.0 for p in panels) / n  # ra column is hours
-    dec_deg = sum(p.dec for p in panels) / n
-    return ra_deg, dec_deg
+    visualised plan-centre. The RA is in [0, 360)."""
+    dec_deg = sum(p.dec for p in panels) / len(panels)
+    return _mean_ra_deg(panels) % 360.0, dec_deg
 
 
 # Target Scheduler's ProjectState. Anything but active is something an ACP
@@ -521,7 +530,7 @@ def _gear_that_rebuilds(
                 t = panels[c["row"] * cols + c["col"]]
                 if t.name != _panel_name(base, cols, c["row"], c["col"]):
                     break
-                d_ra = (c["ra_deg"] - float(t.ra) * 15.0) * cos_d * 3600.0
+                d_ra = (c["ra_deg"] - _ra_deg_near(t, c["ra_deg"])) * cos_d * 3600.0
                 d_dec = (c["dec_deg"] - float(t.dec)) * 3600.0
                 if math.hypot(d_ra, d_dec) > _PANEL_TOL_ARCSEC:
                     break

@@ -225,6 +225,54 @@ def test_an_acp_mosaic_is_rebuilt_with_the_gear_that_made_it(tmp_path):
     assert [n for n in notes if n.level == "loss"] == []
 
 
+@pytest.mark.parametrize("renamed", [False, True])
+def test_a_mosaic_across_ra_zero_imports_as_one_mosaic(tmp_path, renamed):
+    """Panels at 23.98 h and 0.02 h are neighbours. Rejects plain subtraction
+    and averaging of RA, which read them 360 degrees apart, broke the mosaic
+    into single targets and put its centre near 12 h. With the panels renamed
+    the import has only their positions to group them by."""
+    gear = {
+        "telescopes": [{"id": "long", "name": "Long", "focal_length_mm": 1000.0}],
+        "cameras": [{"id": "small", "name": "Small", "pixel_size_um": 2.9,
+                     "sensor_px": [3856, 2180]}],
+    }
+    acp_plan = {
+        "id": "m", "project_name": "Mosaic", "priority": "normal",
+        "min_altitude_deg": 30, "meridian_window_min": 0,
+        "telescope_id": "long", "camera_id": "small",
+        "target": {"name": "Seam", "center_ra_deg": 359.95, "center_dec_deg": 30.0,
+                   "rotation_deg": 0.0, "mosaic": {"rows": 2, "cols": 2, "overlap_pct": 20}},
+        "filter_goals": {"Ha": {"target_hours": 2.0, "sub_exposure_s": 300}},
+    }
+    conn = sqlite3.connect(make_db(28, tmp_path / "seam.sqlite"))
+    conn.row_factory = sqlite3.Row
+    try:
+        upsert.apply(conn, convert.build_payload([acp_plan], gear, profile_id="p"))
+        # Stored the way Target Scheduler has them, whatever the writer did.
+        conn.execute("UPDATE target SET ra = ra - 24 WHERE ra >= 24")
+        conn.execute("UPDATE target SET ra = ra + 24 WHERE ra < 0")
+        if renamed:
+            conn.execute("UPDATE target SET name = 'Field ' || Id")
+        conn.commit()
+        ras = [r["ra"] for r in conn.execute("SELECT ra FROM target")]
+        assert min(ras) < 1 and max(ras) > 23
+        plans, notes = _import(conn, gear=gear, profile="p")
+    finally:
+        conn.close()
+
+    if renamed:
+        # Names ACP did not give come in as separate plans, but the note shows
+        # the four were seen as one 2x2 grid.
+        assert len(plans) == 4
+        assert any("2x2" in n.message for n in notes if n.level == "loss")
+        return
+    (plan,) = plans
+    assert plan["target"]["mosaic"] == {"rows": 2, "cols": 2, "overlap_pct": 20}
+    assert abs(plan["target"]["center_ra_deg"] - 359.95) < 1e-6
+    assert abs(plan["target"]["center_dec_deg"] - 30.0) < 1e-6
+    assert [n for n in notes if n.level == "loss"] == []
+
+
 # -- 5: project state --------------------------------------------------------
 
 
