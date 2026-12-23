@@ -67,17 +67,23 @@ def assert_supported_version(conn: sqlite3.Connection) -> int:
     return version
 
 
-def backup_db(db_path: Path) -> Path:
-    """Copy the DB file to a sibling `*-acpsync-<ts>-backup.sqlite`.
+def backup_db(db_path: Path, conn: sqlite3.Connection) -> Path:
+    """Copy the DB to a sibling `*-acpsync-<ts>-backup.sqlite`.
 
-    Uses `shutil.copy2` rather than the `sqlite3.Connection.backup` API
-    because the plugin's connection is closed between operations, the file
-    isn't huge, and a plain copy preserves any sidecar -wal/-shm files if
-    journal mode ever changes.
+    Reads through *conn* with SQLite's own backup call, so commits still in a
+    `-wal` file are in the copy. The caller holds the write lock on *conn* and
+    has written nothing yet, so the copy cannot mix old and new pages. A copy
+    that fails part way is removed.
     """
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     dst = db_path.with_name(f"{db_path.stem}-acpsync-{stamp}-backup{db_path.suffix}")
-    shutil.copy2(db_path, dst)
+    try:
+        with contextlib.closing(sqlite3.connect(str(dst))) as copy:
+            shutil.copymode(db_path, dst)
+            conn.backup(copy)
+    except BaseException:
+        dst.unlink(missing_ok=True)
+        raise
     return dst
 
 
@@ -89,16 +95,16 @@ def write_transaction(
 
     Yields ``(conn, backup_path)``. Commits on clean exit, rolls back on any
     exception. The schema is checked first, so no copy is ever made of a
-    file that is not a Target Scheduler database. The backup is then taken
-    *before* the transaction begins so if the write phase fails, the user
-    has an exact copy of the pre-write state.
+    file that is not a Target Scheduler database. The backup is taken once
+    the write lock is held and before the body runs, so nothing else can
+    write during the copy and it is exactly the pre-write state.
     """
     conn = open_connection(db_path, read_only=False)
     try:
         assert_supported_version(conn)
-        backup_path: Path | None = backup_db(db_path) if make_backup else None
         conn.execute("BEGIN IMMEDIATE")
         try:
+            backup_path: Path | None = backup_db(db_path, conn) if make_backup else None
             yield conn, backup_path
         except BaseException:
             conn.execute("ROLLBACK")
