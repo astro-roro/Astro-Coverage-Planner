@@ -30,6 +30,9 @@ jobs:
         uses: pypa/gh-action-pip-audit@v1.1.0
         with:
           inputs: requirements.txt requirements-packaged.txt
+          # Pillow's ImageMath division flaw. ACP does not use ImageMath, and
+          # there is no fixed release yet. Remove this line once Pillow ships one.
+          ignore-vulns: CVE-2026-137940
 
       - name: Run tests
         env:
