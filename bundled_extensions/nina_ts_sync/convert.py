@@ -164,12 +164,17 @@ def _mosaic_panel_centers(
             cy = ((rows - 1) / 2.0 - i) * stride_h
             de = cx * cosR + cy * sinR
             dn = -cx * sinR + cy * cosR
-            panels.append({
-                "row": i, "col": j,
-                "ra_deg": ra_c + de / cosD,
-                "dec_deg": dec_c + dn,
-            })
+            ra, dec = _on_sky(ra_c + de / cosD, dec_c + dn)
+            panels.append({"row": i, "col": j, "ra_deg": ra, "dec_deg": dec})
     return panels
+
+
+def _on_sky(ra_deg: float, dec_deg: float) -> tuple[float, float]:
+    """A flat offset's result as a real position, the same as app.py:_on_sky:
+    a Dec past a pole comes down the far side, and RA is in [0, 360)."""
+    if abs(dec_deg) > 90.0:
+        ra_deg, dec_deg = ra_deg + 180.0, math.copysign(180.0, dec_deg) - dec_deg
+    return ra_deg % 360.0, dec_deg
 
 
 def target_active(plan: dict, key: str | None = None) -> bool:

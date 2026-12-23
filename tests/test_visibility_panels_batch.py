@@ -104,6 +104,19 @@ class TestBatchValidation(BatchCase):
         self.assertEqual(r.status_code, 400)
         self.assertIn("plan 0", r.get_json()["error"])
 
+    def test_a_bad_plan_does_not_cost_the_others_their_result(self):
+        """Rejects failing the whole request for one plan off the sky."""
+        r = self.batch([PLANS[1], {"id": "bad", "panels": [{"ra_deg": 1, "dec_deg": 99}]}])
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        body = r.get_json()
+        self.assertEqual(set(body["results"]), {"p2"})
+        self.assertEqual(body["results"]["p2"]["panel_count"], 1)
+        self.assertEqual(set(body["errors"]), {"bad"})
+        self.assertIn("out of range", body["errors"]["bad"])
+
+    def test_a_clean_batch_has_the_response_shape_it_always_had(self):
+        self.assertEqual(set(self.batch(PLANS).get_json()), {"site", "year", "results"})
+
     def test_the_cap_is_on_the_total_across_plans(self):
         p = [{"ra_deg": 1.0 + i * 0.01, "dec_deg": 1.0} for i in range(250)]
         r = self.batch([{"id": "a", "panels": p}, {"id": "b", "panels": p}])

@@ -787,6 +787,7 @@ import {
   targetStatusText,
 } from "./row-menu.mjs";
 import {
+  onSky,
   raDecToTangentOffset,
   rectangleCorners,
 } from "./sky-geometry.mjs";
@@ -7655,11 +7656,8 @@ function mosaicPanelCenters(plan) {
       const cy = ((rows - 1) / 2 - i) * strideH;
       const de =  cx * cosR + cy * sinR;
       const dn = -cx * sinR + cy * cosR;
-      panels.push({
-        row: i, col: j,
-        ra_deg: (tg.center_ra_deg || 0) + de / cosD,
-        dec_deg: (tg.center_dec_deg || 0) + dn,
-      });
+      const [ra_deg, dec_deg] = onSky((tg.center_ra_deg || 0) + de / cosD, (tg.center_dec_deg || 0) + dn);
+      panels.push({ row: i, col: j, ra_deg, dec_deg });
     }
   }
   return panels;

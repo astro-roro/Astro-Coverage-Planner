@@ -133,6 +133,33 @@ class TestRotation(unittest.TestCase):
             self.assertAlmostEqual(seps[1], 0.0, places=6, msg=f"rot={rot}")
 
 
+class TestPanelsStayOnTheSky(unittest.TestCase):
+    """Panel centres are real sky positions: RA in [0, 360), Dec in [-90, 90]."""
+
+    def test_a_mosaic_either_side_of_ra_zero(self):
+        """Rejects the plain `centre + offset`, which put panels at 362 or -1."""
+        for ra_c, dec_c, fov_w in ((359.5, 67.0, 120.0), (0.2, 0.0, 120.0)):
+            with self.subTest(ra_c=ra_c):
+                west, east = _mosaic_panel_centers(ra_c, dec_c, fov_w, 60.0, 0.0, 1, 2, 0.0)
+                half = (fov_w / 120.0) / math.cos(math.radians(dec_c))
+                self.assertAlmostEqual(west["ra_deg"], (ra_c - half) % 360.0, places=9)
+                self.assertAlmostEqual(east["ra_deg"], (ra_c + half) % 360.0, places=9)
+                for p in (west, east):
+                    self.assertTrue(0.0 <= p["ra_deg"] < 360.0, p)
+
+    def test_a_panel_past_the_pole_comes_down_the_far_side(self):
+        """Rejects both Dec 90.1 and a clamp to 90, which moves the panel."""
+        for sign in (1, -1):
+            with self.subTest(pole=sign * 90):
+                panels = _mosaic_panel_centers(40.0, sign * 89.6, 60.0, 60.0, 0.0, 2, 1, 0.0)
+                over = panels[0] if sign > 0 else panels[1]
+                near = panels[1] if sign > 0 else panels[0]
+                self.assertAlmostEqual(over["dec_deg"], sign * 89.9, places=9)
+                self.assertAlmostEqual(over["ra_deg"], 220.0, places=9)
+                self.assertAlmostEqual(near["dec_deg"], sign * 89.1, places=9)
+                self.assertAlmostEqual(near["ra_deg"], 40.0, places=9)
+
+
 class TestClampsAndDefaults(unittest.TestCase):
     def test_zero_or_negative_rows_cols_clamped_to_one(self):
         panels = _mosaic_panel_centers(180.0, 0.0, 60.0, 60.0, 0.0, 0, -3, 0.0)

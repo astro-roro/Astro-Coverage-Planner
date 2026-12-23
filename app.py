@@ -3385,6 +3385,10 @@ def api_visibility_panels_batch():
     all plans is capped at the single route's 400 panels. One astropy pass
     covers every panel that is not already cached, which is what makes this
     cheaper than one request per plan.
+
+    A plan with a bad panel is left out of ``results`` and named in an
+    ``errors`` object, ``{"<plan id>": "<message>"}``, which is there only when
+    a plan failed. When every plan is bad the answer is a 400.
     """
     err = _require_astropy()
     if err is not None:
@@ -3404,6 +3408,7 @@ def api_visibility_panels_batch():
         return jsonify({"error": "year out of range"}), 400
 
     parsed_by_plan: list[tuple[str, list[tuple[float, float]]]] = []
+    errors: dict[str, str] = {}
     total = 0
     for i, pl in enumerate(plans_in):
         if not isinstance(pl, dict) or pl.get("id") in (None, ""):
@@ -3416,8 +3421,11 @@ def api_visibility_panels_batch():
             return jsonify({"error": "panels: max 400 per request"}), 400
         parsed, err_msg = _parse_visibility_panels(panels_in, label=f"plan {i} panel")
         if err_msg is not None:
-            return jsonify({"error": err_msg}), 400
+            errors[str(pl["id"])] = err_msg
+            continue
         parsed_by_plan.append((str(pl["id"]), parsed))
+    if not parsed_by_plan:
+        return jsonify({"error": next(iter(errors.values()))}), 400
 
     flat = [pt for _, parsed in parsed_by_plan for pt in parsed]
     flat_bins = _panel_bins(flat, site, year)
@@ -3427,7 +3435,8 @@ def api_visibility_panels_batch():
         n = len(parsed)
         results[plan_id] = _panels_payload(site, year, parsed, flat_bins[pos:pos + n])
         pos += n
-    return jsonify({"site": site, "year": year, "results": results})
+    return jsonify({"site": site, "year": year, "results": results,
+                    **({"errors": errors} if errors else {})})
 
 
 @app.route("/api/visibility")
@@ -6591,12 +6600,18 @@ def _mosaic_panel_centers(ra_c: float, dec_c: float, fov_w_arcmin: float, fov_h_
             # Rotate into sky (east, north): camera-Y sits at PA east-of-north
             de =  cx * cosR + cy * sinR
             dn = -cx * sinR + cy * cosR
-            panels.append({
-                "row": i, "col": j,
-                "ra_deg": ra_c + de / cosD,
-                "dec_deg": dec_c + dn,
-            })
+            ra, dec = _on_sky(ra_c + de / cosD, dec_c + dn)
+            panels.append({"row": i, "col": j, "ra_deg": ra, "dec_deg": dec})
     return panels
+
+
+def _on_sky(ra_deg: float, dec_deg: float) -> tuple[float, float]:
+    """A flat offset's result as a real position: a Dec past a pole comes down
+    the far side, and RA is in [0, 360). The sync's convert.py and
+    static/sky-geometry.mjs (onSky) do the same."""
+    if abs(dec_deg) > 90.0:
+        ra_deg, dec_deg = ra_deg + 180.0, math.copysign(180.0, dec_deg) - dec_deg
+    return ra_deg % 360.0, dec_deg
 
 
 def _build_ts_export(plans_list: list, gear_data: dict) -> tuple[dict, list]:
