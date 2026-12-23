@@ -72,20 +72,23 @@ def assert_supported_version(conn: sqlite3.Connection) -> int:
     return version
 
 
-def backup_db(db_path: Path, conn: sqlite3.Connection) -> Path:
+def backup_db(db_path: Path) -> Path:
     """Copy the DB to a sibling `*-acpsync-<ts>-backup.sqlite`.
 
-    Reads through *conn* with SQLite's own backup call, so commits still in a
-    `-wal` file are in the copy. The caller holds the write lock on *conn* and
-    has written nothing yet, so the copy cannot mix old and new pages. A copy
-    that fails part way is removed.
+    Uses SQLite's own backup call, so commits still in a `-wal` file are in
+    the copy. The caller holds the write lock and has written nothing yet, so
+    the copy cannot mix old and new pages. It reads through a connection of
+    its own: SQLite will not back up through the one holding the write
+    transaction, and Python would retry that for ever. A copy that fails part
+    way is removed.
     """
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     dst = db_path.with_name(f"{db_path.stem}-acpsync-{stamp}-backup{db_path.suffix}")
     try:
-        with contextlib.closing(sqlite3.connect(str(dst))) as copy:
+        with (contextlib.closing(open_connection(db_path)) as reader,
+              contextlib.closing(sqlite3.connect(str(dst))) as copy):
             shutil.copymode(db_path, dst)
-            conn.backup(copy)
+            reader.backup(copy)
     except BaseException:
         dst.unlink(missing_ok=True)
         raise
@@ -109,7 +112,7 @@ def write_transaction(
         assert_supported_version(conn)
         conn.execute("BEGIN IMMEDIATE")
         try:
-            backup_path: Path | None = backup_db(db_path, conn) if make_backup else None
+            backup_path: Path | None = backup_db(db_path) if make_backup else None
             yield conn, backup_path
         except BaseException:
             conn.execute("ROLLBACK")
