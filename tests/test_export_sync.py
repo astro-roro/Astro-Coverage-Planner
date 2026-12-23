@@ -383,6 +383,32 @@ class TestSyncRaNormalisation(unittest.TestCase):
         self.assertGreaterEqual(ra_hours, 0.0)
 
 
+class TestSyncShortSubs(unittest.TestCase):
+    def setUp(self):
+        _fresh_state()
+        _save_gear()
+        self.client = app.test_client()
+
+    def test_half_second_subs_export_every_frame_shot(self):
+        """Rejects dividing by at least 1 s, which exported half of them, for
+        a single target and for a mosaic that tracks hours per panel."""
+        row = {"id": "r1", "filter": "OIII", "template": "OIII 3nm", "template_sub_s": 0.5,
+               "unit": "fr", "target_frames": 7200, "actual_hours": 0.5}
+        app_module.save_plans({"version": 1, "plans": [
+            _plan("one", filter_goals=None, filter_rows=[row]),
+            _plan("two", filter_goals=None, rows=2, filter_rows=[
+                {**row, "actual_hours": 0.75, "panels": {"1,1": 0.5, "2,1": 0.25}}]),
+        ]})
+        r = self.client.post("/api/sync")
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        with zipfile.ZipFile(Path(r.get_json()["zip_path"])) as zf:
+            projects = json.loads(zf.read("projects.json"))
+        acquired = {t["Name"]: t["ExposurePlans"][0]["Acquired"]
+                    for p in projects for t in p["Targets"]}
+        self.assertEqual(acquired, {"Tone": 3600, "Ttwo Panel 1 (R1C1)": 3600,
+                                    "Ttwo Panel 2 (R2C1)": 1800})
+
+
 class TestGearSensorScalars(unittest.TestCase):
     """The NINA companion plugin expects flat sensor_width_px /
     sensor_height_px fields; ACP's frontend uses the sensor_px pair.

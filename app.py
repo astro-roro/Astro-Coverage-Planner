@@ -6738,12 +6738,12 @@ def _build_ts_export(plans_list: list, gear_data: dict) -> tuple[dict, list]:
                     continue
                 fname = str(row.get("filter") or "")
                 sub_s = fr.sub_s(row)
-                acquired = int(round(float(row.get("actual_hours") or 0) * 3600.0 / max(1.0, sub_s)))
+                acquired = int(round(float(row.get("actual_hours") or 0) * 3600.0 / sub_s))
                 # Per-panel hours, as frames, when the row tracks them. Only a
                 # mosaic reads them; a single target uses the plan's figure.
                 by_panel = fr.row_panels(row, pl)
                 if by_panel is not None:
-                    by_panel = {k: int(round(v * 3600.0 / max(1.0, sub_s))) for k, v in by_panel.items()}
+                    by_panel = {k: int(round(v * 3600.0 / sub_s)) for k, v in by_panel.items()}
                 # Dedupe ExposureTemplate by (camera_id, template name): the
                 # row names its template, and gain/offset/etc live on the camera.
                 tpl_name = str(row.get("template") or fname)

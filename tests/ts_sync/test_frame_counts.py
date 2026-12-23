@@ -17,7 +17,7 @@ import pytest
 
 from nina_ts_sync import convert, upsert
 from .make_db import make_db
-from .plans import GEAR, PROFILE_ID, three_plans, row
+from .plans import GEAR, PROFILE_ID, plan, three_plans, row
 
 FROZEN_NOW = 1_700_000_000
 LATER = 1_800_000_000
@@ -78,6 +78,22 @@ def test_a_brand_new_row_still_gets_its_initial_counts(tmp_path, frozen_clock):
         acquired = [r["acquired"] for r in conn.execute("SELECT * FROM exposureplan")]
         assert 24 in acquired
         assert sum(acquired) == 24
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("sub, frames", [(0.5, 7200), (2.5, 1440)])
+def test_short_subs_are_counted_at_their_true_length(tmp_path, frozen_clock, sub, frames):
+    """One hour wanted and one hour shot. Rejects rounding the sub to a whole
+    second, or up to one: 0.5 s gave half the frames, 2.5 s asked for 1800."""
+    conn = _connect(make_db(28, tmp_path / "short.sqlite"))
+    try:
+        p = plan("short", filter_goals={
+            "Ha": {"target_hours": 1.0, "sub_exposure_s": sub, "actual_hours": 1.0}})
+        upsert.apply(conn, convert.build_payload([p], GEAR, profile_id=PROFILE_ID))
+        conn.commit()
+        (got,) = conn.execute("SELECT desired, acquired FROM exposureplan").fetchall()
+        assert (got["desired"], got["acquired"]) == (frames, frames)
     finally:
         conn.close()
 

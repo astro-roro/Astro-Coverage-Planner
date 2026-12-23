@@ -191,7 +191,7 @@ def grader_accepted(row: dict, plan: dict | None, wanted: int) -> int | None:
 
 def acquired_frames(row: dict) -> int:
     """The row's `actual_hours` in frames, for an exposure plan's insert."""
-    return int(round((_num(row.get("actual_hours")) or 0.0) * 3600.0 / max(1.0, sub_s(row))))
+    return int(round((_num(row.get("actual_hours")) or 0.0) * 3600.0 / sub_s(row)))
 
 
 def known_filter(name: str | None) -> str | None:
@@ -252,7 +252,7 @@ def _derived_rows(goals: dict, camera: dict | None) -> list[dict]:
         row = {"id": key, "filter": filt, "template": template, "template_sub_s": sub}
         if sub < FRAME_UNIT_BELOW_S:
             row["unit"] = "fr"
-            row["target_frames"] = max(1, math.ceil(hours * 3600.0 / max(1, int(sub)))) if hours > 0 else 0
+            row["target_frames"] = max(1, math.ceil(hours * 3600.0 / sub)) if hours > 0 else 0
         else:
             row["unit"] = "h"
             row["target_hours"] = hours

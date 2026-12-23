@@ -755,10 +755,8 @@ def _row_from_goal(filt: str, template: str, goal: dict) -> dict:
         "template_sub_s": sub,
     }
     if sub < FRAME_UNIT_BELOW_S:
-        # The old writer divided by the whole-second sub, floored at 1.
-        div = max(1, int(sub))
         row["unit"] = "fr"
-        row["target_frames"] = max(1, math.ceil(hours * 3600.0 / div)) if hours > 0 else 0
+        row["target_frames"] = max(1, math.ceil(hours * 3600.0 / sub)) if hours > 0 else 0
     else:
         row["unit"] = "h"
         row["target_hours"] = hours
