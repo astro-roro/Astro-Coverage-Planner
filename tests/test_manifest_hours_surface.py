@@ -116,7 +116,7 @@ class TestEndToEnd(unittest.TestCase):
     def test_real_members_reach_the_emitted_band_with_their_rig_intact(self):
         fd = bam.build_filters_data([
             _master(ncombine=36, session_root="/S/sess1"),
-            _subs(n=45, bucket="/S/sess1/og", session_root="/S/sess1"),
+            _subs(n=40, bucket="/S/sess1/og", session_root="/S/sess1"),
             _subs(n=5, bucket="/S/sess1/og/rejected", accepted=False,
                   path="/S/sess1/og/rejected/l.fits", session_root="/S/sess1"),
         ])
@@ -124,7 +124,8 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(list(band["rigs"]), [RIG])
         self.assertEqual(band["headline_basis"], "integrated")
         self.assertEqual(band["total_hours"], band["headline_hours"])
-        self.assertLess(band["accepted_hours"], band["captured_hours"])
+        self.assertEqual(band["captured_hours"], 3.75)
+        self.assertEqual(band["accepted_hours"], 3.33)
 
 
 class TestSanitiser(unittest.TestCase):

@@ -71,15 +71,33 @@ class TestTheCapBinds_OnALargeStack(unittest.TestCase):
 
 class TestWhatIsNotStale(unittest.TestCase):
     def test_a_keep_rate_is_not_staleness(self):
+        """45 subs shot, 9 of them moved to og/rejected. A folder block holds
+        only its own files, so og has the 36 kept ones. Rejects taking the 9
+        off a second time, which read 27 accepted."""
         row = bam.build_filters_data([
             _master(ncombine=36, session_root="/S/sess1"),
-            _subs(n=45, bucket="/S/sess1/og", session_root="/S/sess1"),
+            _subs(n=36, bucket="/S/sess1/og", session_root="/S/sess1"),
             _subs(n=9, bucket="/S/sess1/og/rejected", accepted=False,
                   path="/S/sess1/og/rejected/l.fits", session_root="/S/sess1"),
         ])["Ha"]["rigs"][RIG]
+        self.assertAlmostEqual(row["captured_hours"], 3.75, places=6)
+        self.assertAlmostEqual(row["accepted_hours"], 3.0, places=6)
+        self.assertEqual(row["accepted_basis"], "rejected_folders")
         self.assertAlmostEqual(row["accepted_hours"], row["integrated_hours"],
                                places=6)
         self.assertFalse(row["stale_master"])
+
+    def test_a_nested_reject_folder_does_not_hide_a_stale_master(self):
+        """12 h kept against a 9 h stack is stale. Rejects the second
+        subtraction, which made the 12 h read 9 h and kept the flag off."""
+        row = bam.build_filters_data([
+            _master(ncombine=9, exptime=3600.0, session_root="/S/sess1"),
+            _subs(n=12, exptime=3600.0, bucket="/S/sess1/og", session_root="/S/sess1"),
+            _subs(n=3, exptime=3600.0, bucket="/S/sess1/og/rejected", accepted=False,
+                  path="/S/sess1/og/rejected/l.fits", session_root="/S/sess1"),
+        ])["Ha"]["rigs"][RIG]
+        self.assertTrue(row["stale_master"])
+        self.assertAlmostEqual(row["stale_excess_hours"], 3.0, places=6)
 
     def test_no_master_is_never_stale(self):
         row = bam.build_filters_data([_subs(n=45)])["Ha"]["rigs"][RIG]
