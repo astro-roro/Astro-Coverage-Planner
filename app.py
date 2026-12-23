@@ -227,6 +227,14 @@ app.plans_lock = PLANS_LOCK
 GEAR_LOCK = threading.RLock()
 app.gear_lock = GEAR_LOCK
 
+# One lock for each small store that a request reads, changes and writes back
+# whole, held from the read to the write so two requests at once both land.
+# Nothing takes another lock while holding one of these.
+FINGERPRINTS_LOCK = threading.Lock()
+TARGET_OVERRIDES_LOCK = threading.Lock()
+HIDDEN_LOCK = threading.Lock()
+SAVED_SEARCHES_LOCK = threading.Lock()
+
 
 # Activity events a route wants recorded wait here until PLANS_LOCK is let go,
 # so the SQLite write never holds up a plans.json save (docs/specs/activity-tab.md,
@@ -2845,8 +2853,6 @@ def api_saved_searches():
     err = _validate_saved_search(payload)
     if err:
         return jsonify({"error": err}), 400
-    data = load_saved_searches()
-    searches = list(data.get("searches", []))
     sid = payload.get("id") or str(uuid.uuid4())
     f = payload.get("filters") or {}
     entry = {
@@ -2861,20 +2867,22 @@ def api_saved_searches():
         },
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    # upsert by id
-    searches = [s for s in searches if s.get("id") != sid]
-    searches.append(entry)
-    save_saved_searches({"version": 1, "searches": searches})
+    with SAVED_SEARCHES_LOCK:
+        # upsert by id
+        searches = [s for s in load_saved_searches().get("searches", []) if s.get("id") != sid]
+        searches.append(entry)
+        save_saved_searches({"version": 1, "searches": searches})
     return jsonify(entry), 201
 
 
 @app.route("/api/saved-searches/<search_id>", methods=["DELETE"])
 def api_saved_search_delete(search_id: str):
-    data = load_saved_searches()
-    searches = [s for s in data.get("searches", []) if s.get("id") != search_id]
-    if len(searches) == len(data.get("searches", [])):
-        return jsonify({"error": "not found"}), 404
-    save_saved_searches({"version": 1, "searches": searches})
+    with SAVED_SEARCHES_LOCK:
+        data = load_saved_searches()
+        searches = [s for s in data.get("searches", []) if s.get("id") != search_id]
+        if len(searches) == len(data.get("searches", [])):
+            return jsonify({"error": "not found"}), 404
+        save_saved_searches({"version": 1, "searches": searches})
     return ("", 204)
 
 
@@ -5680,15 +5688,7 @@ def _store_fingerprint(fp: dict, fp_id: str, mode: str, summary: dict) -> None:
     name = str(fp.get("profile_name") or "").strip()
     profile_id = fp.get("profile_id").strip() if isinstance(fp.get("profile_id"), str) else ""
     key = profile_id or name or fp_id
-    doc = load_fingerprints()
-    profiles = dict(doc.get("profiles") or {})
-    if profile_id and name:
-        # A report with an id replaces the entry an older plugin left under
-        # the profile's name, which has no id (spec section 5).
-        old_entry = profiles.get(name)
-        if isinstance(old_entry, dict) and not old_entry.get("profile_id") and name != key:
-            del profiles[name]
-    profiles[key] = {
+    entry = {
         "profile_name": name or key,
         **({"profile_id": profile_id} if profile_id else {}),
         "fingerprint_id": fp_id,
@@ -5705,21 +5705,32 @@ def _store_fingerprint(fp: dict, fp_id: str, mode: str, summary: dict) -> None:
                         **{k: fp[k] for k in _FINGERPRINT_EXTRA_KEYS
                            if isinstance(fp.get(k), (str, int, float))}},
     }
-    if len(profiles) > MAX_FINGERPRINT_PROFILES:
-        # Oldest report out first. An entry with no timestamp sorts first and
-        # so goes first, which is the right call for a record we cannot age.
-        keep = sorted(profiles.items(),
-                      key=lambda kv: str((kv[1] or {}).get("received_at") or ""),
-                      reverse=True)[:MAX_FINGERPRINT_PROFILES]
-        dropped = len(profiles) - len(keep)
-        profiles = dict(keep)
-        logging.info("fingerprint store at its ceiling of %d profiles; dropped %d oldest",
-                     MAX_FINGERPRINT_PROFILES, dropped)
-    try:
-        save_fingerprints({"version": doc.get("version", 1), "profiles": profiles})
-    except (OSError, ValueError) as exc:
-        logging.warning("could not write %s: %s", FINGERPRINTS_PATH, exc)
-        return
+    with FINGERPRINTS_LOCK:
+        doc = load_fingerprints()
+        profiles = dict(doc.get("profiles") or {})
+        if profile_id and name:
+            # A report with an id replaces the entry an older plugin left under
+            # the profile's name, which has no id (spec section 5).
+            old_entry = profiles.get(name)
+            if isinstance(old_entry, dict) and not old_entry.get("profile_id") and name != key:
+                del profiles[name]
+        profiles[key] = entry
+        if len(profiles) > MAX_FINGERPRINT_PROFILES:
+            # Oldest report out first. An entry with no timestamp sorts first and
+            # so goes first, which is the right call for a record we cannot age.
+            keep = sorted(profiles.items(),
+                          key=lambda kv: str((kv[1] or {}).get("received_at") or ""),
+                          reverse=True)[:MAX_FINGERPRINT_PROFILES]
+            dropped = len(profiles) - len(keep)
+            profiles = dict(keep)
+            logging.info("fingerprint store at its ceiling of %d profiles; dropped %d oldest",
+                         MAX_FINGERPRINT_PROFILES, dropped)
+        try:
+            save_fingerprints({"version": doc.get("version", 1), "profiles": profiles})
+        except (OSError, ValueError) as exc:
+            logging.warning("could not write %s: %s", FINGERPRINTS_PATH, exc)
+            return
+    # Outside the lock: this takes GEAR_LOCK.
     if profile_id:
         # A fingerprint can complete the pair a template list was waiting for.
         _apply_ts_lists_safely()
@@ -6255,8 +6266,8 @@ def api_target_overrides():
     """Per-target state the user sets manually: primarily the finished flag for
     targets that have no plan but should still be treated as done. Keyed by
     target_id (string) to survive JSON round-trips cleanly."""
-    data = load_target_overrides()
     if request.method == "GET":
+        data = load_target_overrides()
         return jsonify({
             "version": data.get("version", 1),
             "overrides": data.get("overrides", {}),
@@ -6266,17 +6277,19 @@ def api_target_overrides():
     if tid is None or (isinstance(tid, str) and not tid.strip()):
         return jsonify({"error": "target_id required"}), 400
     key = str(tid)
-    overrides = dict(data.get("overrides", {}))
-    # A null/missing "finished" deletes the override so the target falls back to
-    # plan-derived status: this is how the frontend clears a manual mark.
-    if "finished" not in payload or payload["finished"] is None:
-        overrides.pop(key, None)
-    else:
-        overrides[key] = {
-            "finished": bool(payload["finished"]),
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        }
-    save_target_overrides({"version": data.get("version", 1), "overrides": overrides})
+    with TARGET_OVERRIDES_LOCK:
+        data = load_target_overrides()
+        overrides = dict(data.get("overrides", {}))
+        # A null/missing "finished" deletes the override so the target falls back to
+        # plan-derived status: this is how the frontend clears a manual mark.
+        if "finished" not in payload or payload["finished"] is None:
+            overrides.pop(key, None)
+        else:
+            overrides[key] = {
+                "finished": bool(payload["finished"]),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+        save_target_overrides({"version": data.get("version", 1), "overrides": overrides})
     return jsonify({"ok": True, "overrides": overrides})
 
 
@@ -6289,9 +6302,8 @@ def api_hidden():
     It never changes a plan's state, and it never deletes anything.
     Target keys are the manifest target_id, stored as a string.
     """
-    data = load_hidden()
     if request.method == "GET":
-        return jsonify(data)
+        return jsonify(load_hidden())
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({"error": "payload must be a JSON object"}), 400
@@ -6311,12 +6323,14 @@ def api_hidden():
     hidden = payload.get("hidden")
     if not isinstance(hidden, bool):
         return jsonify({"error": "hidden must be true or false"}), 400
-    new = {"version": data.get("version", 1), **{k: dict(data.get(k, {})) for k in HIDDEN_KINDS}}
-    if hidden:
-        new[kind][key] = {"hidden_at": datetime.now(timezone.utc).isoformat()}
-    else:
-        new[kind].pop(key, None)
-    save_hidden(new)
+    with HIDDEN_LOCK:
+        data = load_hidden()
+        new = {"version": data.get("version", 1), **{k: dict(data.get(k, {})) for k in HIDDEN_KINDS}}
+        if hidden:
+            new[kind][key] = {"hidden_at": datetime.now(timezone.utc).isoformat()}
+        else:
+            new[kind].pop(key, None)
+        save_hidden(new)
     return jsonify(new)
 
 
