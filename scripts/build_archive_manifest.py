@@ -735,21 +735,6 @@ def parent_dir(path) -> str:
     return s[:cut] or s[:cut + 1]
 
 
-def _bucket_parts(bucket):
-    """Path segments of a bucket, or None for a missing bucket."""
-    if not bucket:
-        return None
-    return [p for p in re.split(r"[\\/]+", str(bucket)) if p not in ("", ".")]
-
-
-def _is_nested_bucket(child_parts, parent_parts):
-    """True when child_parts is a proper descendant of parent_parts."""
-    if child_parts is None or parent_parts is None:
-        return False
-    return (len(child_parts) > len(parent_parts)
-            and child_parts[:len(parent_parts)] == parent_parts)
-
-
 def absorbed_session_roots(before: list[dict], after: list[dict]) -> dict:
     """Session roots of captured folders the copy checks dropped outright.
 
@@ -916,20 +901,9 @@ def build_filters_data(members: list[dict]) -> dict:
             captured_hours = sum(x["hours"] for x in rd["captured_blocks"])
             accepted_hours = sum(
                 x["hours"] for x in rd["captured_blocks"] if x["accepted"])
-            # A rejected block whose bucket is a nested subfolder of another
-            # captured block (e.g. "og/rejected" under "og") represents subs
-            # already counted in that parent's total, moved aside rather than
-            # a distinct capture, so its hours come back out of accepted. A
-            # rejected block at the SAME bucket as its sibling (a synthetic or
-            # flat layout) is a separate, additional group of subs and is
-            # simply excluded, not subtracted again.
-            all_bucket_parts = [_bucket_parts(x["bucket"]) for x in rd["captured_blocks"]]
-            for x, x_parts in zip(rd["captured_blocks"], all_bucket_parts):
-                if x["accepted"]:
-                    continue
-                if any(_is_nested_bucket(x_parts, other_parts)
-                       for other_parts in all_bucket_parts):
-                    accepted_hours -= x["hours"]
+            # A block holds only the files directly in its folder, so subs moved
+            # to "og/rejected" are not in the "og" block and leaving the
+            # rejected block out is all it takes.
 
             # Frames condemned by a rejected copy that the capture-time
             # collapse absorbed into this block (see rejected_copy_hours).
@@ -1042,8 +1016,13 @@ def build_filters_data(members: list[dict]) -> dict:
                 accepted_bases.add(accepted_basis)
 
             if headline_basis == "integrated":
-                for x in rd["masters"]:
-                    sources[x["label"]] += x["hours"]
+                # Each filter's own deepest master, because a goal named after a
+                # filter reads its hours here. With two filters in one band
+                # these add up to more than the headline, which stays one master.
+                for label in dict.fromkeys(x["label"] for x in rd["masters"]):
+                    deepest = pick_integration_master(
+                        [x for x in rd["masters"] if x["label"] == label])
+                    sources[label] += deepest["hours"]
             elif headline_basis == "captured":
                 for x in rd["captured_blocks"]:
                     sources[x["label"]] += x["hours"]
@@ -2006,8 +1985,6 @@ def read_xisf_meta(path: Path) -> dict:
         out["colour"] = bool(str(fk("BAYERPAT") or fk("COLORTYP") or "").strip()) \
             or (bool(geom) and len(geom) >= 3 and int(geom[2]) == 3) \
             or str(img.get("colorSpace") or "").upper() == "RGB"
-        if not out["colour"] and _camera_name_is_colour(out["camera"]):
-            out["colour"] = True
         out["filter"] = canon_filter(fk("FILTER") or fk("FILTRE"))
         try:
             exp = fk("EXPTIME") or fk("EXPOSURE")
@@ -2040,6 +2017,8 @@ def read_xisf_meta(path: Path) -> dict:
         out["telescope"] = sanitize_telescope(fk("TELESCOP") or fk("INSTRUME"))
         cam_raw = str(fk("INSTRUME") or "").strip()
         out["camera"] = sanitize_camera(cam_raw) or None
+        if not out["colour"] and _camera_name_is_colour(out["camera"]):
+            out["colour"] = True
         out["imagetyp"] = str(fk("IMAGETYP") or fk("OBSTYPE") or "").strip() or None
         for src_key, dst_key, caster in (
             ("GAIN", "gain", float), ("OFFSET", "offset", float),
@@ -2924,7 +2903,8 @@ WBPP_STAGE_SUFFIXES = _generate_stage_suffixes(WBPP_STAGE_SEQUENCE)
 
 
 def canon_stage_name(name: str) -> str:
-    """Map a folder name (lowercased) to its canonical pipeline stage."""
+    """Map a folder name, in any case, to its canonical pipeline stage."""
+    name = name.lower()
     return STAGE_FOLDER_ALIASES.get(name, name)
 
 

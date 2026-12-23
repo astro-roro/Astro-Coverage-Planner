@@ -227,6 +227,14 @@ app.plans_lock = PLANS_LOCK
 GEAR_LOCK = threading.RLock()
 app.gear_lock = GEAR_LOCK
 
+# One lock for each small store that a request reads, changes and writes back
+# whole, held from the read to the write so two requests at once both land.
+# Nothing takes another lock while holding one of these.
+FINGERPRINTS_LOCK = threading.Lock()
+TARGET_OVERRIDES_LOCK = threading.Lock()
+HIDDEN_LOCK = threading.Lock()
+SAVED_SEARCHES_LOCK = threading.Lock()
+
 
 # Activity events a route wants recorded wait here until PLANS_LOCK is let go,
 # so the SQLite write never holds up a plans.json save (docs/specs/activity-tab.md,
@@ -2845,8 +2853,6 @@ def api_saved_searches():
     err = _validate_saved_search(payload)
     if err:
         return jsonify({"error": err}), 400
-    data = load_saved_searches()
-    searches = list(data.get("searches", []))
     sid = payload.get("id") or str(uuid.uuid4())
     f = payload.get("filters") or {}
     entry = {
@@ -2861,20 +2867,22 @@ def api_saved_searches():
         },
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    # upsert by id
-    searches = [s for s in searches if s.get("id") != sid]
-    searches.append(entry)
-    save_saved_searches({"version": 1, "searches": searches})
+    with SAVED_SEARCHES_LOCK:
+        # upsert by id
+        searches = [s for s in load_saved_searches().get("searches", []) if s.get("id") != sid]
+        searches.append(entry)
+        save_saved_searches({"version": 1, "searches": searches})
     return jsonify(entry), 201
 
 
 @app.route("/api/saved-searches/<search_id>", methods=["DELETE"])
 def api_saved_search_delete(search_id: str):
-    data = load_saved_searches()
-    searches = [s for s in data.get("searches", []) if s.get("id") != search_id]
-    if len(searches) == len(data.get("searches", [])):
-        return jsonify({"error": "not found"}), 404
-    save_saved_searches({"version": 1, "searches": searches})
+    with SAVED_SEARCHES_LOCK:
+        data = load_saved_searches()
+        searches = [s for s in data.get("searches", []) if s.get("id") != search_id]
+        if len(searches) == len(data.get("searches", [])):
+            return jsonify({"error": "not found"}), 404
+        save_saved_searches({"version": 1, "searches": searches})
     return ("", 204)
 
 
@@ -3184,12 +3192,13 @@ def _resolve_site_from_request() -> tuple[dict, tuple[Response, int] | None]:
         if not sdata:
             logging.info("visibility: unknown site_id %r", _safe_log(sid))
             return {}, (jsonify({"error": "unknown site_id"}), 404)
+        min_alt = sdata.get("min_alt_deg")  # 0 is a real limit, not "unset"
         return {
             "id": sid,
             "lat": float(sdata["lat"]),
             "lon": float(sdata["lon"]),
             "elev_m": float(sdata.get("elev_m") or 0.0),
-            "min_alt_deg": float(sdata.get("min_alt_deg") or 30.0),
+            "min_alt_deg": 30.0 if min_alt is None else float(min_alt),
         }, None
     return {
         "id": None,
@@ -3385,6 +3394,10 @@ def api_visibility_panels_batch():
     all plans is capped at the single route's 400 panels. One astropy pass
     covers every panel that is not already cached, which is what makes this
     cheaper than one request per plan.
+
+    A plan with a bad panel is left out of ``results`` and named in an
+    ``errors`` object, ``{"<plan id>": "<message>"}``, which is there only when
+    a plan failed. When every plan is bad the answer is a 400.
     """
     err = _require_astropy()
     if err is not None:
@@ -3404,6 +3417,7 @@ def api_visibility_panels_batch():
         return jsonify({"error": "year out of range"}), 400
 
     parsed_by_plan: list[tuple[str, list[tuple[float, float]]]] = []
+    errors: dict[str, str] = {}
     total = 0
     for i, pl in enumerate(plans_in):
         if not isinstance(pl, dict) or pl.get("id") in (None, ""):
@@ -3416,8 +3430,11 @@ def api_visibility_panels_batch():
             return jsonify({"error": "panels: max 400 per request"}), 400
         parsed, err_msg = _parse_visibility_panels(panels_in, label=f"plan {i} panel")
         if err_msg is not None:
-            return jsonify({"error": err_msg}), 400
+            errors[str(pl["id"])] = err_msg
+            continue
         parsed_by_plan.append((str(pl["id"]), parsed))
+    if not parsed_by_plan:
+        return jsonify({"error": next(iter(errors.values()))}), 400
 
     flat = [pt for _, parsed in parsed_by_plan for pt in parsed]
     flat_bins = _panel_bins(flat, site, year)
@@ -3427,7 +3444,8 @@ def api_visibility_panels_batch():
         n = len(parsed)
         results[plan_id] = _panels_payload(site, year, parsed, flat_bins[pos:pos + n])
         pos += n
-    return jsonify({"site": site, "year": year, "results": results})
+    return jsonify({"site": site, "year": year, "results": results,
+                    **({"errors": errors} if errors else {})})
 
 
 @app.route("/api/visibility")
@@ -4756,7 +4774,8 @@ def _validate_plan_payload(payload: dict) -> str | None:
                 return "target.center_ra_deg must be finite"
             # Normalise rather than reject: seam-drag in Aladin and manual
             # entry both legitimately produce -0.5 or exactly 360.0.
-            target["center_ra_deg"] = ra % 360.0
+            # Twice, because -1e-15 % 360 is exactly 360.0.
+            target["center_ra_deg"] = ra % 360.0 % 360.0
         if "center_dec_deg" in target:
             try:
                 dec = float(target["center_dec_deg"])
@@ -5110,7 +5129,8 @@ def _order_setting_error(key: str, value) -> str | None:
     return None
 
 
-@app.route("/api/projects/<project_name>/settings", methods=["PUT"])
+# A project name may hold a slash, which reaches the route already decoded.
+@app.route("/api/projects/<path:project_name>/settings", methods=["PUT"])
 @_holds_plans_lock
 def api_project_settings(project_name: str):
     """Save state, priority, minimum_time_min, filter_switch_frequency and
@@ -5669,15 +5689,7 @@ def _store_fingerprint(fp: dict, fp_id: str, mode: str, summary: dict) -> None:
     name = str(fp.get("profile_name") or "").strip()
     profile_id = fp.get("profile_id").strip() if isinstance(fp.get("profile_id"), str) else ""
     key = profile_id or name or fp_id
-    doc = load_fingerprints()
-    profiles = dict(doc.get("profiles") or {})
-    if profile_id and name:
-        # A report with an id replaces the entry an older plugin left under
-        # the profile's name, which has no id (spec section 5).
-        old_entry = profiles.get(name)
-        if isinstance(old_entry, dict) and not old_entry.get("profile_id") and name != key:
-            del profiles[name]
-    profiles[key] = {
+    entry = {
         "profile_name": name or key,
         **({"profile_id": profile_id} if profile_id else {}),
         "fingerprint_id": fp_id,
@@ -5694,21 +5706,32 @@ def _store_fingerprint(fp: dict, fp_id: str, mode: str, summary: dict) -> None:
                         **{k: fp[k] for k in _FINGERPRINT_EXTRA_KEYS
                            if isinstance(fp.get(k), (str, int, float))}},
     }
-    if len(profiles) > MAX_FINGERPRINT_PROFILES:
-        # Oldest report out first. An entry with no timestamp sorts first and
-        # so goes first, which is the right call for a record we cannot age.
-        keep = sorted(profiles.items(),
-                      key=lambda kv: str((kv[1] or {}).get("received_at") or ""),
-                      reverse=True)[:MAX_FINGERPRINT_PROFILES]
-        dropped = len(profiles) - len(keep)
-        profiles = dict(keep)
-        logging.info("fingerprint store at its ceiling of %d profiles; dropped %d oldest",
-                     MAX_FINGERPRINT_PROFILES, dropped)
-    try:
-        save_fingerprints({"version": doc.get("version", 1), "profiles": profiles})
-    except (OSError, ValueError) as exc:
-        logging.warning("could not write %s: %s", FINGERPRINTS_PATH, exc)
-        return
+    with FINGERPRINTS_LOCK:
+        doc = load_fingerprints()
+        profiles = dict(doc.get("profiles") or {})
+        if profile_id and name:
+            # A report with an id replaces the entry an older plugin left under
+            # the profile's name, which has no id (spec section 5).
+            old_entry = profiles.get(name)
+            if isinstance(old_entry, dict) and not old_entry.get("profile_id") and name != key:
+                del profiles[name]
+        profiles[key] = entry
+        if len(profiles) > MAX_FINGERPRINT_PROFILES:
+            # Oldest report out first. An entry with no timestamp sorts first and
+            # so goes first, which is the right call for a record we cannot age.
+            keep = sorted(profiles.items(),
+                          key=lambda kv: str((kv[1] or {}).get("received_at") or ""),
+                          reverse=True)[:MAX_FINGERPRINT_PROFILES]
+            dropped = len(profiles) - len(keep)
+            profiles = dict(keep)
+            logging.info("fingerprint store at its ceiling of %d profiles; dropped %d oldest",
+                         MAX_FINGERPRINT_PROFILES, dropped)
+        try:
+            save_fingerprints({"version": doc.get("version", 1), "profiles": profiles})
+        except (OSError, ValueError) as exc:
+            logging.warning("could not write %s: %s", FINGERPRINTS_PATH, exc)
+            return
+    # Outside the lock: this takes GEAR_LOCK.
     if profile_id:
         # A fingerprint can complete the pair a template list was waiting for.
         _apply_ts_lists_safely()
@@ -6244,8 +6267,8 @@ def api_target_overrides():
     """Per-target state the user sets manually: primarily the finished flag for
     targets that have no plan but should still be treated as done. Keyed by
     target_id (string) to survive JSON round-trips cleanly."""
-    data = load_target_overrides()
     if request.method == "GET":
+        data = load_target_overrides()
         return jsonify({
             "version": data.get("version", 1),
             "overrides": data.get("overrides", {}),
@@ -6255,17 +6278,19 @@ def api_target_overrides():
     if tid is None or (isinstance(tid, str) and not tid.strip()):
         return jsonify({"error": "target_id required"}), 400
     key = str(tid)
-    overrides = dict(data.get("overrides", {}))
-    # A null/missing "finished" deletes the override so the target falls back to
-    # plan-derived status: this is how the frontend clears a manual mark.
-    if "finished" not in payload or payload["finished"] is None:
-        overrides.pop(key, None)
-    else:
-        overrides[key] = {
-            "finished": bool(payload["finished"]),
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        }
-    save_target_overrides({"version": data.get("version", 1), "overrides": overrides})
+    with TARGET_OVERRIDES_LOCK:
+        data = load_target_overrides()
+        overrides = dict(data.get("overrides", {}))
+        # A null/missing "finished" deletes the override so the target falls back to
+        # plan-derived status: this is how the frontend clears a manual mark.
+        if "finished" not in payload or payload["finished"] is None:
+            overrides.pop(key, None)
+        else:
+            overrides[key] = {
+                "finished": bool(payload["finished"]),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+        save_target_overrides({"version": data.get("version", 1), "overrides": overrides})
     return jsonify({"ok": True, "overrides": overrides})
 
 
@@ -6278,9 +6303,8 @@ def api_hidden():
     It never changes a plan's state, and it never deletes anything.
     Target keys are the manifest target_id, stored as a string.
     """
-    data = load_hidden()
     if request.method == "GET":
-        return jsonify(data)
+        return jsonify(load_hidden())
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({"error": "payload must be a JSON object"}), 400
@@ -6300,12 +6324,14 @@ def api_hidden():
     hidden = payload.get("hidden")
     if not isinstance(hidden, bool):
         return jsonify({"error": "hidden must be true or false"}), 400
-    new = {"version": data.get("version", 1), **{k: dict(data.get(k, {})) for k in HIDDEN_KINDS}}
-    if hidden:
-        new[kind][key] = {"hidden_at": datetime.now(timezone.utc).isoformat()}
-    else:
-        new[kind].pop(key, None)
-    save_hidden(new)
+    with HIDDEN_LOCK:
+        data = load_hidden()
+        new = {"version": data.get("version", 1), **{k: dict(data.get(k, {})) for k in HIDDEN_KINDS}}
+        if hidden:
+            new[kind][key] = {"hidden_at": datetime.now(timezone.utc).isoformat()}
+        else:
+            new[kind].pop(key, None)
+        save_hidden(new)
     return jsonify(new)
 
 
@@ -6484,7 +6510,7 @@ def api_ts_templates():
             "templates": [],
         })
     try:
-        uri = f"file:{path.as_posix()}?mode=ro"
+        uri = "file:" + urllib.parse.quote(str(path), safe="/\\:") + "?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=2.0)
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
@@ -6547,7 +6573,7 @@ def _ts_database_version(ts_db_path: str | None = None) -> str:
     if not path.exists():
         return "0"
     try:
-        uri = f"file:{path.as_posix()}?mode=ro"
+        uri = "file:" + urllib.parse.quote(str(path), safe="/\\:") + "?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=2.0)
         try:
             ver = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -6591,12 +6617,19 @@ def _mosaic_panel_centers(ra_c: float, dec_c: float, fov_w_arcmin: float, fov_h_
             # Rotate into sky (east, north): camera-Y sits at PA east-of-north
             de =  cx * cosR + cy * sinR
             dn = -cx * sinR + cy * cosR
-            panels.append({
-                "row": i, "col": j,
-                "ra_deg": ra_c + de / cosD,
-                "dec_deg": dec_c + dn,
-            })
+            ra, dec = _on_sky(ra_c + de / cosD, dec_c + dn)
+            panels.append({"row": i, "col": j, "ra_deg": ra, "dec_deg": dec})
     return panels
+
+
+def _on_sky(ra_deg: float, dec_deg: float) -> tuple[float, float]:
+    """A flat offset's result as a real position: a Dec past a pole comes down
+    the far side, and RA is in [0, 360). The sync's convert.py and
+    static/sky-geometry.mjs (onSky) do the same."""
+    if abs(dec_deg) > 90.0:
+        ra_deg, dec_deg = ra_deg + 180.0, math.copysign(180.0, dec_deg) - dec_deg
+    # Twice: a rounding error below 0 comes out of the first as exactly 360.0.
+    return ra_deg % 360.0 % 360.0, dec_deg
 
 
 def _build_ts_export(plans_list: list, gear_data: dict) -> tuple[dict, list]:
@@ -6721,12 +6754,12 @@ def _build_ts_export(plans_list: list, gear_data: dict) -> tuple[dict, list]:
                     continue
                 fname = str(row.get("filter") or "")
                 sub_s = fr.sub_s(row)
-                acquired = int(round(float(row.get("actual_hours") or 0) * 3600.0 / max(1.0, sub_s)))
+                acquired = int(round(float(row.get("actual_hours") or 0) * 3600.0 / sub_s))
                 # Per-panel hours, as frames, when the row tracks them. Only a
                 # mosaic reads them; a single target uses the plan's figure.
                 by_panel = fr.row_panels(row, pl)
                 if by_panel is not None:
-                    by_panel = {k: int(round(v * 3600.0 / max(1.0, sub_s))) for k, v in by_panel.items()}
+                    by_panel = {k: int(round(v * 3600.0 / sub_s)) for k, v in by_panel.items()}
                 # Dedupe ExposureTemplate by (camera_id, template name): the
                 # row names its template, and gain/offset/etc live on the camera.
                 tpl_name = str(row.get("template") or fname)

@@ -89,17 +89,23 @@ class TsTemplatesTest(unittest.TestCase):
 
     def test_database_wins_when_readable(self):
         import sqlite3
-        db = Path(tempfile.mkdtemp()) / "schedulerdb.sqlite"
-        c = sqlite3.connect(db)
-        c.execute("CREATE TABLE exposuretemplate (Id INTEGER, profileId TEXT, name TEXT, "
-                  "filtername TEXT, defaultexposure REAL, gain INT, offset INT, bin INT)")
-        c.execute("INSERT INTO exposuretemplate VALUES (1,'P','DbR','R',60,0,0,1)")
-        c.commit(); c.close()
-        app_module.TS_DB_PATH = str(db)
         self._post({"profile_id": "P", "templates": [_tpl("PluginR")]})
-        data = self.client.get("/api/ts-templates").get_json()
-        self.assertEqual(data["source"], "database")
-        self.assertEqual([t["name"] for t in data["templates"]], ["DbR"])
+        # "C# Projects" rejects the raw path in the SQLite URI, where # ends it.
+        for folder in ("plain", "C# Projects"):
+            with self.subTest(folder=folder):
+                db = Path(tempfile.mkdtemp()) / folder / "schedulerdb.sqlite"
+                db.parent.mkdir()
+                c = sqlite3.connect(db)
+                c.execute("CREATE TABLE exposuretemplate (Id INTEGER, profileId TEXT, name TEXT, "
+                          "filtername TEXT, defaultexposure REAL, gain INT, offset INT, bin INT)")
+                c.execute("INSERT INTO exposuretemplate VALUES (1,'P','DbR','R',60,0,0,1)")
+                c.execute("PRAGMA user_version = 28")
+                c.commit(); c.close()
+                app_module.TS_DB_PATH = str(db)
+                data = self.client.get("/api/ts-templates").get_json()
+                self.assertEqual(data["source"], "database")
+                self.assertEqual([t["name"] for t in data["templates"]], ["DbR"])
+                self.assertEqual(app_module._ts_database_version(), "28")
 
 
 if __name__ == "__main__":

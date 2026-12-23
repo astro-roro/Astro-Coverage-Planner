@@ -349,3 +349,16 @@ class TestXisfAstrometricProperties(unittest.TestCase):
         self.assertAlmostEqual(meta["focallen"], 334.0, places=1)
         self.assertAlmostEqual(meta["xpixsz"], 3.8, places=2)
         self.assertAlmostEqual(meta["pix_arcsec_focal"], 206.265 * 3.8 / 334.0, places=3)
+
+
+class TestXisfColourFromTheCameraName(unittest.TestCase):
+    def test_a_colour_camera_without_bayerpat_is_colour(self):
+        """Rejects checking the camera name before INSTRUME is read, which
+        filed one-shot-colour hours as mono."""
+        for camera, colour in (("ZWO ASI2600MC Pro", True), ("ZWO ASI2600MM Pro", False)):
+            with self.subTest(camera=camera):
+                kw = {"EXPTIME": 300.0, "IMAGETYP": "Light", "INSTRUME": camera}
+                with mock.patch.dict("sys.modules", {"xisf": mock.MagicMock(
+                        XISF=_fake_xisf(kw, naxis1=6248, naxis2=4176))}):
+                    meta = bam.read_xisf_meta(Path("light_0001.xisf"))
+                self.assertIs(meta["colour"], colour)

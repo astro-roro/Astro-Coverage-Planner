@@ -35,6 +35,7 @@ from .db import (
     SUPPORTED_USER_VERSIONS,
     SchemaVersionError,
     assert_supported_version,
+    new_backup_path,
     open_connection,
     write_transaction,
 )
@@ -841,7 +842,6 @@ def _write_plans_json(plans: list, *, overwrite: bool):
     """
     import json
     import shutil
-    from datetime import datetime, timezone
     from app import PLANS_PATH, save_plans  # type: ignore[import-not-found]
 
     plans_path = PLANS_PATH
@@ -855,18 +855,7 @@ def _write_plans_json(plans: list, *, overwrite: bool):
 
     backup_path = None
     if plans_path.exists():
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        backup_path = plans_path.with_name(
-            f"{plans_path.stem}-acpsync-{stamp}-backup{plans_path.suffix}"
-        )
-        # Two writes in one second must not share a backup, or the second
-        # overwrites the only copy of the state before the first.
-        n = 2
-        while backup_path.exists():
-            backup_path = plans_path.with_name(
-                f"{plans_path.stem}-acpsync-{stamp}-{n}-backup{plans_path.suffix}"
-            )
-            n += 1
+        backup_path = new_backup_path(plans_path)
         shutil.copy2(plans_path, backup_path)
 
     save_plans(_plans_document(plans))

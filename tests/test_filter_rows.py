@@ -190,6 +190,16 @@ class TestMigrationCases(unittest.TestCase):
         self.assertEqual(plan["filter_rows"][1]["target_frames"], 90)
         self.assertEqual(set(ids), {"R", "R Stars"})
 
+    def test_a_fractional_sub_gives_the_frames_the_goal_needs(self):
+        """Rejects dividing by the sub cut to whole seconds, which asked for
+        1800 frames, 1.25 h, on a 1 h goal at 2.5 s."""
+        for sub, frames in ((2.5, 1440), (0.5, 7200), (15, 240)):
+            with self.subTest(sub=sub):
+                plan, _ = self._migrate({"L": {"target_hours": 1, "sub_exposure_s": sub}})
+                row = plan["filter_rows"][0]
+                self.assertEqual(row["target_frames"], frames)
+                self.assertEqual(fr.desired({**row, "unit": "h", "target_hours": 1}), frames)
+
     def test_zero_hour_frame_row_has_zero_frames(self):
         plan, _ = self._migrate({"R Stars": {"target_hours": 0, "sub_exposure_s": 15}})
         self.assertEqual(plan["filter_rows"][0]["target_frames"], 0)

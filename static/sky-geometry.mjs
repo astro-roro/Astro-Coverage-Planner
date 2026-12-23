@@ -25,6 +25,16 @@ export function tangentOffsetToRaDec(ra0, dec0, eastDeg, northDeg) {
   return [ra0 + dra * R2D, dec * R2D];
 }
 
+// A flat offset's result as a real position: a Dec past a pole comes down the
+// far side, and RA is in [0, 360). app.py (_on_sky) does the same.
+export function onSky(ra, dec) {
+  if (Math.abs(dec) > 90) {
+    ra += 180;
+    dec = Math.sign(dec) * 180 - dec;
+  }
+  return [((ra % 360) + 360) % 360, dec];
+}
+
 // The reverse: where (ra, dec) sits on the tangent plane at (ra0, dec0), as
 // [east, north] in degrees. Returns null for a point 90 degrees or more away,
 // which has no place on that plane.

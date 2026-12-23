@@ -119,6 +119,55 @@ class TestIntegratedHoursNeverSum(unittest.TestCase):
         self.assertAlmostEqual(
             fd["Ha"]["rigs"][RIG]["integrated_hours"], 36 * H, places=6)
 
+    def test_sources_credit_only_the_master_that_sets_the_hours(self):
+        """Rejects adding every master into `sources`: a 23 h and a 2 h stack
+        read 23 h in the headline and 25 h in the per-filter breakdown."""
+        b = _band([
+            _master(ncombine=276, filt="Ha", path="/deep.xisf"),
+            _master(ncombine=24, filt="Ha", path="/shallow.xisf"),
+        ])
+        self.assertAlmostEqual(b["headline_hours"], 23.0, places=6)
+        self.assertEqual(list(b["sources"]), ["Ha"])
+        self.assertAlmostEqual(b["sources"]["Ha"], 23.0, places=6)
+
+    def test_sources_still_add_the_chosen_master_of_each_rig(self):
+        """Rejects crediting one master for the whole band."""
+        b = _band([
+            _master(ncombine=36, path="/a/m.xisf"),
+            _master(ncombine=12, path="/a/old.xisf"),
+            _master(ncombine=20, scope="RedCat 51", cam="ASI2600MC",
+                    path="/b/m.xisf"),
+        ])
+        self.assertAlmostEqual(sum(b["sources"].values()), 56 * H, places=6)
+        self.assertAlmostEqual(sum(b["sources"].values()), b["headline_hours"], places=6)
+
+
+class TestEachFilterKeepsItsOwnDeepestMaster(unittest.TestCase):
+    """Two dual band filters on one rig both credit Ha and OIII. A goal named
+    after either reads its hours from `sources`."""
+
+    def _bands(self):
+        fd = bam.build_filters_data([
+            _master(ncombine=120, filt="L-eXtreme", path="/extreme.xisf"),
+            _master(ncombine=24, filt="L-eXtreme", path="/extreme-old.xisf"),
+            _master(ncombine=240, filt="L-Ultimate", path="/ultimate.xisf"),
+        ])
+        return [fd["Ha"], fd["OIII"]]
+
+    def test_the_shallower_filter_keeps_its_hours(self):
+        """Rejects crediting only the band's deepest master, which read 0 h
+        for L-eXtreme, and adding its two masters, which reads 12 h."""
+        for b in self._bands():
+            self.assertEqual(set(b["sources"]), {"L-eXtreme", "L-Ultimate"})
+            self.assertAlmostEqual(b["sources"]["L-eXtreme"], 10.0, places=6)
+            self.assertAlmostEqual(b["sources"]["L-Ultimate"], 20.0, places=6)
+
+    def test_the_band_total_is_still_one_master(self):
+        """Rejects adding the two filters into a 30 h band."""
+        for b in self._bands():
+            for key in ("total_hours", "headline_hours", "integrated_hours"):
+                self.assertAlmostEqual(b[key], 20.0, places=6)
+
 
 class TestDepthUnknownFollowsTheChosenMaster(unittest.TestCase):
     def test_a_deep_master_beside_an_uncounted_one_is_not_depth_unknown(self):

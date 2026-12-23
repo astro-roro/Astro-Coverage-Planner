@@ -70,6 +70,18 @@ class TestProjectSettings(unittest.TestCase):
         r = self.client.put("/api/projects/NGC7000/settings", json={"state": "inactive"})
         self.assertEqual(r.status_code, 404)
 
+    def test_a_project_name_with_a_slash(self):
+        """The page sends the name through encodeURIComponent. Rejects a route
+        that stops at the slash, which answered 404 and blocked the save."""
+        app_module.save_plans({"version": 1, "settings_migrated": 1, "plans": [
+            _plan("pair", "NGC 7000 / IC 5070"), _plan("alone", "NGC 7000"),
+        ]})
+        r = self.client.put("/api/projects/NGC%207000%20%2F%20IC%205070/settings",
+                            json={"state": "inactive"})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        stored = {p["id"]: p["state"] for p in app_module.load_plans()["plans"]}
+        self.assertEqual(stored, {"pair": "inactive", "alone": "active"})
+
     def test_saves_all_three_fields_together(self):
         r = self.client.put("/api/projects/M31/settings", json={
             "state": "draft", "priority": "high", "minimum_time_min": 45,
