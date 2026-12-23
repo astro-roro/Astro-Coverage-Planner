@@ -4774,7 +4774,8 @@ def _validate_plan_payload(payload: dict) -> str | None:
                 return "target.center_ra_deg must be finite"
             # Normalise rather than reject: seam-drag in Aladin and manual
             # entry both legitimately produce -0.5 or exactly 360.0.
-            target["center_ra_deg"] = ra % 360.0
+            # Twice, because -1e-15 % 360 is exactly 360.0.
+            target["center_ra_deg"] = ra % 360.0 % 360.0
         if "center_dec_deg" in target:
             try:
                 dec = float(target["center_dec_deg"])
@@ -6627,7 +6628,8 @@ def _on_sky(ra_deg: float, dec_deg: float) -> tuple[float, float]:
     static/sky-geometry.mjs (onSky) do the same."""
     if abs(dec_deg) > 90.0:
         ra_deg, dec_deg = ra_deg + 180.0, math.copysign(180.0, dec_deg) - dec_deg
-    return ra_deg % 360.0, dec_deg
+    # Twice: a rounding error below 0 comes out of the first as exactly 360.0.
+    return ra_deg % 360.0 % 360.0, dec_deg
 
 
 def _build_ts_export(plans_list: list, gear_data: dict) -> tuple[dict, list]:

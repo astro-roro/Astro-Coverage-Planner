@@ -132,6 +132,15 @@ class TestPlanPostHappyPath(unittest.TestCase):
         self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
         self.assertAlmostEqual(r.get_json()["target"]["center_ra_deg"], 0.0)
 
+    def test_ra_a_rounding_error_below_zero_normalised_to_zero(self):
+        # -1e-15 % 360 is exactly 360.0 in Python.
+        r = self.client.post("/api/plans", json=_valid_plan_payload(
+            target={"center_ra_deg": -1e-15, "center_dec_deg": 0.0,
+                    "mosaic": {"rows": 1, "cols": 1}},
+        ))
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertEqual(r.get_json()["target"]["center_ra_deg"], 0.0)
+
     def test_ra_large_negative_normalised(self):
         r = self.client.post("/api/plans", json=_valid_plan_payload(
             target={"center_ra_deg": -400.0, "center_dec_deg": 0.0,

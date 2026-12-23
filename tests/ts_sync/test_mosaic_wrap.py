@@ -5,10 +5,12 @@ here as well as the hours and degrees that reach Target Scheduler.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 import app as app_module
-from nina_ts_sync import convert
+from nina_ts_sync import convert, from_ts
 from .plans import GEAR, PROFILE_ID, plan
 
 
@@ -24,6 +26,20 @@ def test_a_mosaic_across_ra_zero_is_written_inside_0_to_24_hours(ra):
     assert len(targets) == 2
     assert all(0.0 <= t.ra < 24.0 for t in targets), [t.ra for t in targets]
     assert sorted(t.ra > 12.0 for t in targets) == [False, True]
+
+
+def test_a_mosaic_on_ra_zero_is_written_as_0_hours_not_24():
+    """Rotated 180 degrees, one panel's RA comes out a rounding error below 0,
+    and that modulo 360 is exactly 360.0."""
+    targets = _targets(ra=0.0, dec=0.0, rot=180.0, rows=2, cols=1)
+    assert len(targets) == 2
+    assert all(0.0 <= t.ra < 24.0 for t in targets), [t.ra for t in targets]
+
+
+def test_a_mosaic_imported_on_ra_zero_is_centred_on_0_not_360():
+    """The same rounding, on the way back from Target Scheduler."""
+    panels = [SimpleNamespace(ra=0.0, dec=0.5), SimpleNamespace(ra=-1e-17, dec=-0.5)]
+    assert from_ts._center_of_panels(panels) == (0.0, 0.0)
 
 
 def test_a_mosaic_over_the_pole_is_written_with_a_real_dec():

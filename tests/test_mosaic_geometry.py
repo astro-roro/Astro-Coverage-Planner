@@ -147,6 +147,11 @@ class TestPanelsStayOnTheSky(unittest.TestCase):
                 for p in (west, east):
                     self.assertTrue(0.0 <= p["ra_deg"] < 360.0, p)
 
+    def test_a_rounding_error_below_ra_zero_reads_0_not_360(self):
+        """Rejects a single `% 360`, which turns -6e-17 into exactly 360.0."""
+        for p in _mosaic_panel_centers(0.0, 0.0, 60.0, 60.0, 180.0, 2, 1, 0.0):
+            self.assertTrue(0.0 <= p["ra_deg"] < 360.0, p)
+
     def test_a_panel_past_the_pole_comes_down_the_far_side(self):
         """Rejects both Dec 90.1 and a clamp to 90, which moves the panel."""
         for sign in (1, -1):

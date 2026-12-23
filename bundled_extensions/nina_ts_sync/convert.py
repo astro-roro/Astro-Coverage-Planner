@@ -174,7 +174,8 @@ def _on_sky(ra_deg: float, dec_deg: float) -> tuple[float, float]:
     a Dec past a pole comes down the far side, and RA is in [0, 360)."""
     if abs(dec_deg) > 90.0:
         ra_deg, dec_deg = ra_deg + 180.0, math.copysign(180.0, dec_deg) - dec_deg
-    return ra_deg % 360.0, dec_deg
+    # Twice: a rounding error below 0 comes out of the first as exactly 360.0.
+    return ra_deg % 360.0 % 360.0, dec_deg
 
 
 def target_active(plan: dict, key: str | None = None) -> bool:

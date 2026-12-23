@@ -327,7 +327,8 @@ def _center_of_panels(panels: list[Target]) -> tuple[float, float]:
     """Mean RA (deg) and Dec (deg) of a panel grid — good enough for the
     visualised plan-centre. The RA is in [0, 360)."""
     dec_deg = sum(p.dec for p in panels) / len(panels)
-    return _mean_ra_deg(panels) % 360.0, dec_deg
+    # Twice: a rounding error below 0 comes out of the first as exactly 360.0.
+    return _mean_ra_deg(panels) % 360.0 % 360.0, dec_deg
 
 
 # Target Scheduler's ProjectState. Anything but active is something an ACP
