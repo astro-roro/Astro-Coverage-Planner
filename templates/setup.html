@@ -36,7 +36,8 @@
 
     <section class="setup-card" id="remoteCard" hidden>
       <h2>Open this page on the computer that runs ACP</h2>
-      <p>Image folders can only be changed from the computer ACP is running on, or with the access token.</p>
+      <p>Image folders can only be changed from the computer ACP is running on, or with the access token.{% if can_sign_in %}
+        <a href="/login?next=/setup">Sign in on this device</a>.{% endif %}</p>
     </section>
 
     <section class="setup-card" id="foldersCard" hidden>

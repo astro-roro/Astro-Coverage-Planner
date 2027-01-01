@@ -12,6 +12,9 @@ data/gear.json
 data/plans.json
 data/target_overrides.json
 data/sites.json
+# The access token ACP makes for changes from another device.
+data/access_token
+data/access_token.tmp
 # Gear fingerprints reported by NINA. They carry the site's lat/lon.
 data/fingerprints.json
 data/exports/

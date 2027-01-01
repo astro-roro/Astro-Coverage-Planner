@@ -61,11 +61,36 @@ ACP is a Flask app that exposes a small JSON API. This doc covers every public e
 | `GET /api/catalogues/status` | `{running, finished, error_kind, last_finish, present}` |
 | `POST /api/quit` | Stop a packaged ACP. 200 `{status: "stopping"}`, 409 `scan_running`, 503 `unavailable` if no launcher registered. Answers 404 unless the launcher set `ACP_PACKAGED=1`. Authorised client only |
 
-The API is unauthenticated by default and binds to `127.0.0.1`, see the [security notes in the archive setup guide](setup-archive.md#security-and-deployment-notes) before exposing it on a network, and [Optional bearer-token auth](#optional-bearer-token-auth) below if you do.
+By default ACP binds to `127.0.0.1`, anyone who can reach it can read, and only the computer it runs on can make changes without a token. See the [security notes in the archive setup guide](setup-archive.md#security-and-deployment-notes) before exposing it on a network.
+
+### Changes from another device
+
+On the computer ACP runs on, nothing needs a token. Any other device can look at everything but needs ACP's access token to change anything, which means every `POST`, `PUT`, `PATCH` and `DELETE`, the ones extensions add included.
+
+ACP makes that token itself when it starts, if other devices could reach it (`HOST` is not a loopback address, or `ACP_ALLOWED_HOSTS` is set) and you have not set `ACP_API_TOKEN`. It logs the token once per start, as `Access token for changes from another device`, and keeps it in the file `access_token` in [the data folder](setup-archive.md#the-data-folder), readable by its owner only where the system supports that. Delete the file and restart to get a new token, which signs every device out. No route returns it.
+
+- **A browser** signs in once at `/login` and stays signed in for 30 days.
+- **The NINA plugin, and any script**, sends it as `Authorization: Bearer <token>`. In the plugin, paste it into the API token box in its options.
+
+Without it, a change answers 403 with a sentence in `error` that says what to do, and a `code`:
+
+| Code | Meaning |
+|---|---|
+| `sign_in_needed` | Sign in at `/login`, or send the token. |
+| `no_token` | ACP has no token, because it was not set up to be reached from another device. Set `ACP_API_TOKEN` and restart it. |
+
+Three routes answer any device although they are `POST`: `/login`, and `/api/visibility/panels` and `/api/visibility/panels/batch`, which work out when targets are up and save nothing.
+
+"The same computer" means a connection from `127.0.0.1` or `::1`, with no `X-Forwarded-For` header and a `Host` of `localhost`, `127.0.0.1` or `[::1]`. Two cases to know about:
+
+- **Docker.** A browser or a NINA plugin on the Docker host reaches the container from Docker's own network, so it counts as another device and needs the token once.
+- **A reverse proxy on the same computer.** A proxy that sends neither `X-Forwarded-For` nor the original `Host` makes every visitor look like the same computer. Set `ACP_API_TOKEN` whenever ACP is behind a proxy.
+
+With `ACP_API_TOKEN` unset, a change whose `Origin` is another website is refused with 403 wherever it comes from, signed in or not.
 
 ### Optional bearer-token auth
 
-Set `ACP_API_TOKEN` to require a credential on every request. Leave it unset (the default) and every request passes, same as before this existed. It is meant for the case where you have put ACP on a LAN or a NUC that the NINA plugin reaches over the network, not for a stock loopback install. ACP logs one line at startup saying whether auth is on, and warns if the token is under 16 characters or contains non-ASCII characters.
+Set `ACP_API_TOKEN` to require a credential on every request, viewing included. It replaces the token ACP makes. It is meant for the case where you have put ACP on a LAN or a NUC that the NINA plugin reaches over the network, not for a stock loopback install. ACP logs one line at startup saying whether auth is on, and warns if the token is under 16 characters or contains non-ASCII characters.
 
 Two credentials are accepted, and both are compared with `hmac.compare_digest` rather than `==`.
 
@@ -73,7 +98,7 @@ Two credentials are accepted, and both are compared with `hmac.compare_digest` r
 
 **A session cookie** is what a browser uses. Navigating to any page without a credential returns the sign-in form with status 401. Posting the token to `POST /login` sets `acp_session`, which is `HttpOnly`, `SameSite=Strict`, `Secure` when the request arrived over https, and valid for 30 days. `POST /logout` clears it. The cookie value is derived from the token rather than being the token, so what sits in the cookie jar is not the string you paste into the plugin.
 
-With `ACP_API_TOKEN` unset, every route answers 400 `{"error": "bad_host"}` to a request whose `Host` is not `localhost`, `127.0.0.1` or `[::1]`. This stops a web page on another site from reaching ACP through a DNS name it has pointed at your machine. If you reach a tokenless ACP by another name, such as a reverse proxy's hostname or the server's LAN address, list those names in `ACP_ALLOWED_HOSTS`, separated by commas and without the port (for example `ACP_ALLOWED_HOSTS=acp.home.example,192.168.1.20`). Those names open the ordinary routes only. The routes that write a file or change settings still need a caller on the same machine, or the token. A packaged build ignores `ACP_ALLOWED_HOSTS`, since it listens on the same machine only. With the token set, the token is the check and the `Host` header is not looked at.
+With `ACP_API_TOKEN` unset, every route answers 400 `{"error": "bad_host"}` to a request whose `Host` is not `localhost`, `127.0.0.1` or `[::1]`. This stops a web page on another site from reaching ACP through a DNS name it has pointed at your machine. If you reach a tokenless ACP by another name, such as a reverse proxy's hostname or the server's LAN address, list those names in `ACP_ALLOWED_HOSTS`, separated by commas and without the port (for example `ACP_ALLOWED_HOSTS=acp.home.example,192.0.2.20`). Those names open viewing only. A change still needs a caller on the same machine, or the access token. A packaged build ignores `ACP_ALLOWED_HOSTS`, since it listens on the same machine only. With the token set, the token is the check and the `Host` header is not looked at.
 
 Until 2026-09-07 the gate covered `/api/*` only, and the page and static files were served to anyone. The effect was that turning the token on gave you the app shell and a 401 on every fetch it made, so the browser UI was dead and nobody would enable the one setting that closes the LAN exposure. The gate now covers every path except `/login` and `/favicon.ico`.
 
@@ -87,7 +112,7 @@ The routes behind the settings file described in [the archive setup guide](setup
 
 `GET /api/settings` answers every client with `version`, `first_run` (no folders set and no manifest yet), `writable` (false when ACP has no folder it can write a settings file to, and always false inside a container), `error` (`null`, or `settings_file_corrupt`), `packaged` (true when a launcher started ACP), `shortcuts` (`{available, value}`), `update_check` (`{value, locked}`, locked when `ACP_UPDATE_CHECK` is set) and `keys`. Each entry in `keys` has `source` (`env`, `file` or `default`) and `locked` (true when the environment sets it), and a `value` except that `fits_roots`, `manifest_path` and `export_dirs` carry no `value` for a client that is not authorised. An authorised client also gets `data_dir`.
 
-An authorised client is one that passed the access gate with the bearer token or session cookie, or, when `ACP_API_TOKEN` is not set, one connecting from the same machine (`127.0.0.1`, `::1`) with no `X-Forwarded-For` header and a `Host` of `localhost`, `127.0.0.1` or `[::1]`. The `Host` rule stops a web page on another site from reaching ACP through a DNS name it has pointed at your machine.
+An authorised client is one that sent the bearer token or session cookie, or, when `ACP_API_TOKEN` is not set, one connecting from the same machine (`127.0.0.1`, `::1`) with no `X-Forwarded-For` header and a `Host` of `localhost`, `127.0.0.1` or `[::1]`. The `Host` rule stops a web page on another site from reaching ACP through a DNS name it has pointed at your machine.
 
 `PUT /api/settings` and `POST /api/settings/adopt-env` need an authorised client and `Content-Type: application/json`, and refuse a cross-site `Origin`. Errors are `{"error": <code>}`:
 
@@ -99,7 +124,7 @@ An authorised client is one that passed the access gate with the bearer token or
 | 400 | `unavailable` | `shortcuts` where shortcuts are not supported. |
 | 400 | `nothing_to_adopt` | `adopt-env` with no `FITS_ROOTS` set. |
 | 400 | `bad_host` | The `Host` header does not name this machine. |
-| 403 | `forbidden` | Not an authorised client. |
+| 403 | `sign_in_needed`, `no_token` | Not an authorised client. Here the code is in `code`, and `error` is a sentence (see [Changes from another device](#changes-from-another-device)). |
 | 409 | `locked_by_env` | The environment sets that key. |
 | 409 | `scan_running` | `fits_roots` cannot change during a scan. |
 | 409 | `not_writable` | There is no writable settings folder. |
@@ -382,7 +407,7 @@ Each destination is:
 
 An `export_path` must be an absolute path inside the exports folder (`ZIP_OUTPUT_DIR`) or inside a folder listed in `export_dirs`. Set `export_dirs` in the settings file as a list of folders, or in `ACP_EXPORT_DIRS` as folders separated by semicolons. The page cannot change it. A sync to a destination whose `export_path` is outside all of them answers 400 and writes nothing.
 
-`POST /api/destinations` and `POST /api/sync` write files, so with `ACP_API_TOKEN` unset they answer only a caller on the same machine using a loopback name: anyone else gets 403 `forbidden` or 400 `bad_host`. Both refuse a cross-site `Origin`, and `POST /api/destinations` needs a JSON body. With the token set, any caller holding it may use them, as before.
+`POST /api/destinations` and `POST /api/sync` write files. Like every change, they answer a caller on the same machine or one holding the access token (see [Changes from another device](#changes-from-another-device)). Both refuse a cross-site `Origin`, and `POST /api/destinations` needs a JSON body.
 
 A plan opts into a destination via its own `destination_id` field. The first time destinations are declared, any existing plan without a `destination_id` is backfilled to the first destination, once: the migration is flagged in `destinations.json` so it never re-runs after a plan is explicitly unassigned.
 
@@ -448,7 +473,7 @@ The legacy `/api/export/priority` CSV route stays for backwards compatibility, s
 
 ## Activity: `/api/activity`
 
-The Activity tab's events, in `docs/specs/activity-tab.md`. `POST /api/activity/events` takes `{"events": [...]}` (up to 100, 2 MiB) from the plugin, a processing tool or anything else with the token, and answers `{stored, updated, unchanged, stale, rejected}`; it answers 403 while `ACP_API_TOKEN` is unset. `GET /api/activity?nights=5&before=<night>`, `GET /api/activity/night/<night>?offset=200`, `GET /api/activity/summary`, `POST /api/activity/seen`, `POST /api/activity/events/<id>/dismiss` and `/restore`, `GET`/`PUT /api/activity/prefs`, and `GET /api/activity/types` (the filter chips with their event types, and the accepted sources, including any an extension registered) serve the tab. With `ACP_ACTIVITY=off` all of them answer 404.
+The Activity tab's events, in `docs/specs/activity-tab.md`. `POST /api/activity/events` takes `{"events": [...]}` (up to 100, 2 MiB) from the plugin, a processing tool or anything else with the token, and answers `{stored, updated, unchanged, stale, rejected}`; it answers 403 to a request without a token, even on the same computer. `GET /api/activity?nights=5&before=<night>`, `GET /api/activity/night/<night>?offset=200`, `GET /api/activity/summary`, `POST /api/activity/seen`, `POST /api/activity/events/<id>/dismiss` and `/restore`, `GET`/`PUT /api/activity/prefs`, and `GET /api/activity/types` (the filter chips with their event types, and the accepted sources, including any an extension registered) serve the tab. With `ACP_ACTIVITY=off` all of them answer 404.
 
 An event's `source` is `plugin`, `processing` or `external`, or a source an extension registered. Calibration, stacking, grading and similar tools post as `processing`, with types such as `calibration`, `threshold_decision`, `master_queued`, `master_built`, `master_ready`, `darks_built`, `accepted_counts`, `processing_alert` and `processing_recovered`, and may name their job in `refs.job`. These names replaced older ones. When the store opens, a source, type or ref key it finds in stored events that ACP does not know is accepted as it is from then on, with a warning in the log, so a sender nobody has updated is neither refused nor stripped. An extension can register the old names as aliases (docs/extensions.md, "Old names"), and then old and new posts are stored under the new names and stored events are renamed.
 
@@ -476,4 +501,4 @@ The first post that says a run `finished` or `failed` records one Activity event
 
 `GET /api/uploads` returns `{"transfers": [...]}`, running and paused first, then any that ended in the last few minutes. The Activity tab shows running and paused transfers on a card at its top, refreshed every 15 seconds while the tab is open.
 
-Both routes sit behind `ACP_API_TOKEN` like every other route, so a sender on another machine needs the token.
+A sender on another machine needs the access token, as for every change.

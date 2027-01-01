@@ -14,6 +14,7 @@
   main { width: min(24rem, calc(100vw - 3rem)); }
   h1 { font-size: 1.25rem; margin: 0 0 0.25rem; color: #e6edf3; }
   p { margin: 0 0 1.5rem; color: #8b949e; font-size: 0.9rem; }
+  a { color: #58a6ff; }
   label { display: block; margin-bottom: 0.4rem; font-size: 0.85rem; color: #8b949e; }
   input { width: 100%; box-sizing: border-box; padding: 0.6rem 0.7rem;
           border: 1px solid #30363d; border-radius: 6px;
@@ -31,8 +32,20 @@
 <body>
 <main>
   <h1>Astro Coverage Planner</h1>
+  {% if signed_in %}
+  <p>This device is signed in and can make changes. Go back to the tab you came
+     from and save again, or <a href="/">open ACP</a>.</p>
+  {% else %}
+  {% if made_token %}
+  <p>Paste ACP's access token to make changes from this device. You do this once,
+     and the device stays signed in for 30 days.</p>
+  <p>ACP shows the token in its log each time it starts. In Docker, run
+     <code>docker logs</code> with the name of your container. It is also in the file
+     <code>access_token</code> in ACP's data folder.</p>
+  {% else %}
   <p>This instance is protected by an access token. Paste the value of
      <code>ACP_API_TOKEN</code> to continue.</p>
+  {% endif %}
   {% if error %}<div class="error">{{ error }}</div>{% endif %}
   <form method="post" action="/login">
     <input type="hidden" name="next" value="{{ next_path }}">
@@ -41,6 +54,7 @@
            autofocus required>
     <button type="submit">Sign in</button>
   </form>
+  {% endif %}
 </main>
 </body>
 </html>

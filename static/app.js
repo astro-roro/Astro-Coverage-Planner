@@ -210,6 +210,21 @@ async function loadTsSyncBanner() {
   el.hidden = false;
 }
 
+// ACP refused a change because this device has not signed in. Every fetch on the
+// page goes through the watcher, so no save has to handle this on its own.
+function showSignInBanner(notice) {
+  const banner = document.getElementById("signInBanner");
+  if (!banner) return;
+  banner.hidden = !notice;
+  if (!notice) return;
+  document.getElementById("signInBannerText").textContent = notice.text;
+  const link = document.getElementById("signInBannerLink");
+  link.hidden = !notice.href;
+  if (notice.href) link.href = notice.href;
+  document.getElementById("signInBannerDismiss").onclick = () => { banner.hidden = true; };
+}
+window.fetch = watchRefusals(window.fetch.bind(window), showSignInBanner);
+
 // Newer-release notice. /api/update answers from a once-a-day cache on the
 // server, so this asks once per page load. Any failure leaves it hidden.
 async function loadUpdateNotice() {
@@ -745,6 +760,7 @@ import {
 } from "./site-prompt.mjs";
 import { summariseUploads } from "./ts-sync-banner.mjs";
 import { noticeFor, dismissedVersion, dismiss } from "./update-notice.mjs";
+import { watchRefusals } from "./access.mjs";
 import { deg2hms, deg2dms, parseRA, parseDec, parseCoordPair } from "./coords.mjs";
 import { ACTIVITY_PANEL_W } from "./activity.mjs";
 import { setupActivity } from "./activity-ui.mjs";
@@ -5538,6 +5554,7 @@ async function loadPlanVisibility(plan) {
       : `?lat=${currentSite.lat}&lon=${currentSite.lon}&min_alt_deg=${currentSite.min_alt_deg}`;
     const r = await fetch(`/api/visibility/panels${qs}`, {
       method: "POST",
+      background: true, // only works something out, see access.mjs
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ panels }),
     });
@@ -5588,6 +5605,7 @@ async function loadAllPlanVisibility() {
     try {
       const r = await fetch(`/api/visibility/panels/batch${qs}`, {
         method: "POST",
+        background: true,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ plans: chunk.map(({ pl, panels }) => ({ id: String(pl.id), panels })) }),
       });
@@ -7302,7 +7320,7 @@ async function init() {
     // telescopes/cameras must finish before the first gear load so the
     // planner sees the user's actual rigs; nothing else here reads gear.
     await Promise.all([
-      seedGearFromManifest().then(loadGear), loadPlans(), loadTargetOverrides(), loadHidden(),
+      seedGearFromManifest({ background: true }).then(loadGear), loadPlans(), loadTargetOverrides(), loadHidden(),
       initSites(), catalogReady,
     ]);
     // The legend was drawn before gear loaded; redraw it with the saved picks.
@@ -7456,9 +7474,11 @@ function updateGearBadge() {
 
 // Merge telescopes/cameras discovered in the coverage manifest into gear.json.
 // Idempotent; safe to call on every app load. Returns {added_telescopes, added_cameras}.
-async function seedGearFromManifest() {
+// `background` is for the call on page load: a device that only looks at plans
+// has not asked for a change, so it is not told to sign in (access.mjs).
+async function seedGearFromManifest({ background = false } = {}) {
   try {
-    const r = await fetch("/api/gear/seed", { method: "POST" });
+    const r = await fetch("/api/gear/seed", { method: "POST", background });
     if (!r.ok) return null;
     const j = await r.json();
     if (j.added_telescopes?.length || j.added_cameras?.length) {
@@ -9157,7 +9177,9 @@ function renderGearEditor() {
     render();
     const addedT = j?.added_telescopes || [];
     const addedC = j?.added_cameras || [];
-    if (addedT.length || addedC.length) {
+    if (!j) {
+      alert("Couldn't add gear from coverage.");
+    } else if (addedT.length || addedC.length) {
       alert(`Added from coverage:\n• Telescopes: ${addedT.join(", ") || "none"}\n• Cameras: ${addedC.join(", ") || "none"}`);
     } else {
       alert("No new gear found in coverage (all telescopes/cameras already present).");

@@ -113,7 +113,8 @@ Both the build script and the webapp read these environment variables. Set whate
 | `PIPELINE_DB` | `./state/job_queue.db` (if exists) | Optional SQLite DB with a `frames` table for sub-exposure hours. See below. |
 | `TS_DB_PATH` | `%LOCALAPPDATA%/NINA/SchedulerPlugin/schedulerdb.sqlite` | NINA Target Scheduler DB (Windows only, optional). |
 | `ZIP_OUTPUT_DIR` | `./data/exports` | Where TS-sync zips are written. |
-| `HOST` | `127.0.0.1` | Bind host. Use `0.0.0.0` only on a trusted LAN, ACP has no authentication. |
+| `HOST` | `127.0.0.1` | Bind host. Use `0.0.0.0` only on a trusted LAN: anyone there can view your archive, and a change needs [the access token](#other-devices-and-the-access-token). |
+| `ACP_ALLOWED_HOSTS` | unset | Names or addresses, separated by commas, that other devices may use to open ACP when `ACP_API_TOKEN` is not set. |
 | `ACP_BIND_HOST` | unset | Bind host for `python app.py`, checked before `HOST`. A launcher sets it to the address it really binds. |
 | `ACP_DATA_DIR` | `./data` | Moves every file ACP writes. See [the data folder](#the-data-folder). Environment only. |
 | `ACP_HOME` | per-OS folder | Replaces the folder that holds `settings.json`. |
@@ -132,7 +133,7 @@ Both the build script and the webapp read these environment variables. Set whate
 | `ACP_SCAN_CRON` | unset | Cron expression for an automatic rescan run by the app itself. See below. |
 | `ACP_UPDATE_CHECK` | on | Set to `0` to stop ACP asking GitHub for the latest release number. See [the update check](#the-update-check). |
 | `ACP_STATIC_MAX_AGE_S` | `0` | Cache lifetime for static files. At 0 the browser checks each file on every load and gets a short "not modified" reply when nothing changed. A longer lifetime can leave an open browser running old scripts after an upgrade. |
-| `ACP_API_TOKEN` | unset | When set, requires `Authorization: Bearer <token>` on `/api/*` (401 otherwise). Unset means no auth, matching pre-existing loopback behaviour. See [docs/api.md](api.md#optional-bearer-token-auth). |
+| `ACP_API_TOKEN` | unset | When set, every request needs this token or a signed-in browser, viewing included (401 otherwise). Unset, only changes from another device need a token, and ACP makes that one itself. See [docs/api.md](api.md#optional-bearer-token-auth). |
 | `ACP_MAX_BODY_BYTES` | `1048576` | Largest request body accepted. Anything bigger gets a 413. The largest legitimate body is a 400-panel mosaic at roughly 25 KB, so raise this only if you hit the limit. |
 | `ACP_MAX_FINGERPRINT_PROFILES` | `50` | How many NINA profiles the gear fingerprint store keeps. Oldest report is dropped first. |
 | `NAS_PREFIX`, `PIPELINE_DB_ALT` | unset | Manifest builder only: NAS path prefix and an alternate pipeline DB, see `scripts/build_archive_manifest.py`. |
@@ -248,9 +249,23 @@ If ACP was not running at the scheduled time, or was restarted while a scan was 
 
 ## Security and deployment notes
 
-ACP is intended to run on your own machine, behind your own firewall, against your own data. Two things to be aware of before exposing it to anything beyond `localhost`:
+ACP is intended to run on your own machine, behind your own firewall, against your own data.
 
-- **Default bind is `127.0.0.1`.** Only switch to `HOST=0.0.0.0` on a trusted LAN. ACP has no authentication by default, so anyone who can reach the port can read every target you have shot, its coordinates and its hours. Since 2026-09-07 the `/api/manifest` and `/api/target/<id>` endpoints report file paths relative to your scan roots rather than in full, so your username and mount points no longer cross the wire, but the folder structure inside the archive still does. Set `ACP_API_TOKEN` (see [docs/api.md](api.md#optional-bearer-token-auth)) if you do put ACP on a LAN, e.g. so a NINA plugin on another machine can reach it.
-- **`python3 app.py` runs Flask's dev server.** Fine for local single-user use; not built to handle public internet traffic. The Docker image runs `waitress` instead, which is a production WSGI server, but it still has no TLS or authentication. For anything beyond your own network, put either behind a reverse proxy (nginx, caddy) that adds TLS and authentication.
+### Other devices and the access token
+
+On the computer ACP runs on, you never need a token. To open ACP from another device, start it with `HOST=0.0.0.0` and list the address you will type in `ACP_ALLOWED_HOSTS`, for example `ACP_ALLOWED_HOSTS=192.0.2.20`. That device can then look at everything straight away. To make changes from it:
+
+1. Find the access token. ACP makes one by itself and shows it in its log each time it starts (`docker logs <container>` in Docker). It is also in the file `access_token` in [the data folder](#the-data-folder).
+2. In a browser, open `/login` at ACP's address, or press **Sign in** when ACP says the device needs the token. The browser stays signed in for 30 days.
+3. For the NINA plugin on another computer, paste the token into the API token box in the plugin's options.
+
+Docker counts a browser or plugin on the Docker host as another device too, so it needs the token once as well. Keep `/app/data` on a volume, or the token changes whenever the container is replaced.
+
+To ask for a token on every request, viewing included, set `ACP_API_TOKEN` yourself. Do that whenever ACP sits behind a reverse proxy: a proxy on the same computer can make its visitors look like you.
+
+### Before you expose it
+
+- **Default bind is `127.0.0.1`.** Only switch to `HOST=0.0.0.0` on a trusted LAN. Viewing needs no token by default, so anyone who can reach the port can read every target you have shot, its coordinates and its hours. Since 2026-09-07 the `/api/manifest` and `/api/target/<id>` endpoints report file paths relative to your scan roots rather than in full, so your username and mount points no longer cross the wire, but the folder structure inside the archive still does. Set `ACP_API_TOKEN` (see [docs/api.md](api.md#optional-bearer-token-auth)) if that should need a token too.
+- **`python3 app.py` runs Flask's dev server.** Fine for local single-user use; not built to handle public internet traffic. The Docker image runs `waitress` instead, which is a production WSGI server, but it still has no TLS, so a token crosses the network unencrypted. For anything beyond your own network, set `ACP_API_TOKEN` and put either behind a reverse proxy (nginx, caddy) that adds TLS.
 
 If you need genuinely shared access for a small group, the [friend manifests](sharing.md) feature is the intended path, each person runs their own copy of ACP locally and consumes sanitised exports from the others, rather than pointing multiple browsers at one shared instance.

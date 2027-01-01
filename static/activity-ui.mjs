@@ -263,6 +263,7 @@ export function setupActivity({ openPlan, showOnMap }) {
       st.prefsTimer = null;
       fetch("/api/activity/prefs", {
         method: "PUT", headers: { "Content-Type": "application/json" },
+        background: true, // part of looking, see access.mjs
         body: JSON.stringify({ chips: st.chips }),
       }).catch(() => { /* the chips still work for this visit */ });
     }, PREFS_DELAY_MS);
@@ -340,7 +341,10 @@ export function setupActivity({ openPlan, showOnMap }) {
     refreshUploads();
     await loadFirstPage();
     // The previous visit's marker was kept for highlighting; now move it on.
-    try { await post("/api/activity/seen"); await loadSummary(); } catch { /* try next visit */ }
+    try {
+      await fetch("/api/activity/seen", { method: "POST", background: true });
+      await loadSummary();
+    } catch { /* try next visit */ }
   }
 
   loadSummary().catch(() => {});
