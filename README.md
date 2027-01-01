@@ -103,7 +103,11 @@ A prebuilt image is published to `ghcr.io/astro-roro/astro-coverage-planner:late
       -v acp-data:/app/data \
       ghcr.io/astro-roro/astro-coverage-planner:latest
 
-Bind the port mapping to `127.0.0.1` like the example above unless you actually want the app reachable from other machines on your network. The container listens on `0.0.0.0` inside itself (so Docker's port mapping works at all), and ACP has no authentication of its own. Change it to `-p 5555:5555` only if you deliberately want LAN access.
+Bind the port mapping to `127.0.0.1` like the example above unless you actually want the app reachable from other machines on your network. The container listens on `0.0.0.0` inside itself (so Docker's port mapping works at all), and anyone who can reach it can view your archive.
+
+**The first time you save something, ACP asks for its access token**, because a container cannot tell your own browser from another device. ACP makes the token by itself. Run `docker logs <container>` to find it, press **Sign in** and paste it. That browser then stays signed in for 30 days.
+
+For LAN access, change the mapping to `-p 5555:5555` and add `-e ACP_ALLOWED_HOSTS=` followed by the address you will type on the other device. Each device signs in once before it can make changes, and viewing needs no token. To ask for a token for viewing as well, set `ACP_API_TOKEN` to a long random string. [Other devices and the access token](docs/setup-archive.md#other-devices-and-the-access-token) has the details.
 
 The container runs as an unprivileged user (uid 10001) rather than root. A named volume like the example above just works. If you bind-mount a host directory at `/app/data` instead, that directory has to be writable by uid 10001, so on Linux you may need `chown -R 10001 /your/data/dir` once.
 
@@ -113,7 +117,7 @@ The official **[ACP NINA plugin](https://github.com/astro-roro/ACP.NINA.Plugin)*
 
 For users who do use Target Scheduler, the plugin writes your plans into the TS database for the active NINA profile with **Sync All to TS**, or **Sync for tonight** for just the plans your connected rig can shoot. No zip imports, no faff. While you image, the plugin reports the frames it captured back to ACP, so your hours and goals update without any extra setup.
 
-**Installing:** plugin 3.3 is on NINA's Stable plugin channel. In NINA, open Options → Plugins → Available, find **ACP** and install it, then point it at your ACP address (and the API token, if you have turned one on).
+**Installing:** plugin 3.3 is on NINA's Stable plugin channel. In NINA, open Options → Plugins → Available, find **ACP** and install it, then point it at your ACP address. If ACP runs on another computer or in Docker, also paste ACP's access token into the plugin's API token box.
 
 ACP itself still runs on Windows, macOS, and Linux — the plugin is the NINA-side layer (and NINA is Windows-only). If you image from Mac or Linux but have a Windows box driving NINA, that works too: run ACP wherever you like, install the plugin on the Windows side.
 
@@ -125,8 +129,8 @@ The plugin's **Send TS to ACP** button sends a copy of your Target Scheduler dat
 
 Two things to set up:
 
-1. Set `ACP_API_TOKEN` to a long random string before starting ACP. The extension refuses uploads until a token is set.
-2. Enter the same token in the plugin's settings.
+1. Have an access token. If ACP runs on another computer or in Docker, it has already made one and shows it in its log. If ACP runs on the same computer as NINA, set `ACP_API_TOKEN` to a long random string before starting it. The extension refuses an upload that comes without a token.
+2. Enter that token in the plugin's settings.
 
 To turn it off, set `ACP_DISABLE_BUNDLED_EXTENSIONS=1` and restart ACP. ACP and the plugin keep working as described above, and you lose only the Target Scheduler to ACP direction. If you already have your own copy of `nina_ts_sync` in your extensions folder, that copy runs and the built-in one steps aside. More on how extensions load is in [the extensions guide](docs/extensions.md#where-extensions-go).
 

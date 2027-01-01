@@ -29,7 +29,7 @@ ACP has no window of its own. It lives in the notification area by the clock. Wi
 
 **Your data** is kept in `%APPDATA%\ACP`, not in the extracted folder. To update, quit ACP, delete the old folder, extract the new zip and start it again. Your settings and scan results carry over. Going back to an older version is not supported, so copy `%APPDATA%\ACP` somewhere safe first if you want to try one.
 
-**The NINA plugin** talks to ACP at `http://127.0.0.1:5555`. A downloaded ACP can only be reached from the computer it runs on. If NINA runs on a different computer, install from source or use Docker, and set an access token.
+**The NINA plugin** talks to ACP at `http://127.0.0.1:5555`. A downloaded ACP can only be reached from the computer it runs on. If NINA runs on a different computer, install from source or use Docker, and paste ACP's access token into the plugin's options (see [Other devices and the access token](setup-archive.md#other-devices-and-the-access-token)).
 
 **If it will not start**, look at `%APPDATA%\ACP\logs\acp.log`. A message box also appears for the common problems, such as another program using port 5555.
 
@@ -176,7 +176,9 @@ If you'd like to poke around the viewer before doing the work to scan your archi
 
 **Port 5555 already in use** — set a different port: `PORT=5556 python app.py` (macOS/Linux) or `$env:PORT=5556; python app.py` (Windows PowerShell).
 
-**Can't reach `http://127.0.0.1:5555/` from another machine** — by default ACP only listens on the local loopback interface for security. To expose it on your LAN, set `HOST=0.0.0.0` before launching, but be aware that ACP has no authentication and exposes your archive paths over HTTP — only do this on a trusted network.
+**Can't reach `http://127.0.0.1:5555/` from another machine** — by default ACP only listens on the local loopback interface for security. To expose it on your LAN, set `HOST=0.0.0.0` and list the address you will type in `ACP_ALLOWED_HOSTS` before launching. Anyone on that network can then view your archive, so only do this on a trusted one. Changes from another device need the access token ACP shows in its log: see [Other devices and the access token](setup-archive.md#other-devices-and-the-access-token).
+
+**"This device needs ACP's access token before it can make changes"**: you are using ACP from another device, or from Docker. Press **Sign in** and paste the token from ACP's log. You do this once per device, and it lasts 30 days.
 
 **Anything else** — open an issue at <https://github.com/astro-roro/Astro-Coverage-Planner/issues> with the command you ran and the full error.
 

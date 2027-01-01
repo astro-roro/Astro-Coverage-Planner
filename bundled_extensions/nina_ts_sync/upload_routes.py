@@ -13,7 +13,8 @@ And the review page at ``GET /ext/nina-ts-sync/import/uploads/<id>``.
 
 ACP core's access gate covers every path. The one check here is that uploads
 are refused while ACP_API_TOKEN is unset, because an open server would take
-a database file from anyone on the network.
+a database file from anyone on the network. A sender holding the token ACP made
+for itself is accepted too.
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ import sqlite3
 import uuid
 from pathlib import Path
 
-from flask import Blueprint, Response, jsonify, request
+from flask import Blueprint, Response, current_app, jsonify, request
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from . import activity, uploads
@@ -35,7 +36,11 @@ _REVIEW_HTML = Path(__file__).with_name("review.html")
 
 
 def _token_set() -> bool:
-    return bool((os.environ.get("ACP_API_TOKEN") or "").strip())
+    """ACP_API_TOKEN is set, or this request carries the token ACP made."""
+    if (os.environ.get("ACP_API_TOKEN") or "").strip():
+        return True
+    presented = getattr(current_app, "made_token_presented", None)
+    return bool(presented and presented())
 
 
 def _too_large(limit: int):

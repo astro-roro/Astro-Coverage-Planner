@@ -52,8 +52,8 @@ class TestHostGuard(unittest.TestCase):
         os.environ["ACP_ALLOWED_HOSTS"] = "acp.home.example"
         r = self.client.put("/api/settings", json={"update_check": False},
                             headers={"Host": "acp.home.example"})
-        self.assertEqual(r.status_code, 400)
-        self.assertEqual(r.get_json(), {"error": "bad_host"})
+        # The name is allowed, so the answer says how to get in, not bad_host.
+        self.assertEqual((r.status_code, r.get_json()["code"]), (403, "no_token"))
 
     def test_packaged_build_ignores_the_list(self):
         os.environ["ACP_PACKAGED"] = "1"

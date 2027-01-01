@@ -134,11 +134,15 @@ class TestPreflightFreeWritesParseNothing(unittest.TestCase):
         for path in self.WRITE_PATHS:
             for ctype in self.SAFELISTED:
                 with self.subTest(path=path, content_type=ctype):
+                    # The Origin is refused before any route runs.
                     r = self.client.post(path, data=body,
                                          content_type=ctype,
                                          headers={"Origin": EVIL})
+                    self.assertEqual(r.status_code, 403, f"{ctype} {path}")
+                    # And the content type holds by itself, without that check.
                     # 415 is the restricted routes refusing a body that is
                     # not JSON before reading it, which is stricter still.
+                    r = self.client.post(path, data=body, content_type=ctype)
                     self.assertIn(r.status_code, (400, 415), f"{ctype} {path}")
 
     def test_the_same_body_as_json_is_accepted(self):

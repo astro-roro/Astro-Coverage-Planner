@@ -352,8 +352,8 @@ def _load_dir(app: "Flask", ext_dir: Path,
             logger.warning(
                 "Extension %s mounted %d route(s) outside /api/: %s. Those are "
                 "served like any page. With ACP_API_TOKEN set they sit behind "
-                "the same gate as everything else; with no token set they "
-                "answer anyone who can reach this port.",
+                "the same gate as everything else; with no token set their "
+                "GET routes answer anyone who can reach this port.",
                 path.name, len(outside), ", ".join(outside))
 
     return loaded

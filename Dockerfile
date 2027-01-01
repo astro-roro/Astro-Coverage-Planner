@@ -27,4 +27,6 @@ EXPOSE 5555
 
 # Serve with waitress instead of Flask's dev server. Host/port still come
 # from the HOST/PORT env vars above so `docker run -e PORT=...` keeps working.
-CMD ["sh", "-c", "waitress-serve --host=$HOST --port=$PORT app:app"]
+# Waitress drops the headers a proxy adds unless told otherwise, and ACP needs
+# them to tell a visitor a proxy passed on from someone at the same computer.
+CMD ["sh", "-c", "waitress-serve --no-clear-untrusted-proxy-headers --host=$HOST --port=$PORT app:app"]

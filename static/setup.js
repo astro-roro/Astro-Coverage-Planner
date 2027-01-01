@@ -20,7 +20,9 @@
     scan_running: "A scan is running. Wait for it to finish, then change the folders.",
     not_writable: "ACP cannot write its settings file on this install.",
     write_failed: "ACP could not save the settings file. Check that its folder is writable.",
-    forbidden: "Folders can only be changed from the computer ACP runs on.",
+    sign_in_needed: "This device is not signed in, so nothing was changed. Reload this page, then sign in.",
+    no_token: "Settings can only be changed from the computer ACP runs on.",
+    other_address: "ACP refused that because this page is at a different address from ACP. Open ACP itself and try again. If it is behind a proxy, the proxy must pass on the Host header or send X-Forwarded-Host.",
     bad_host: "Open this page as localhost or 127.0.0.1 to change settings.",
     unauthorized: "Sign in again, then retry.",
     shortcuts_failed: "ACP could not make the shortcuts. The log has the reason.",
@@ -97,6 +99,9 @@
     } catch (err) {
       data = null;
     }
+    // A refused device gets a sentence in `error` and the code beside it. This
+    // page words its own messages, so it goes by the code.
+    if (data && data.code && resp.status === 403) data.error = data.code;
     return { status: resp.status, body: data || {} };
   }
 

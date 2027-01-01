@@ -76,6 +76,15 @@
       <a id="updateBannerLink" class="update-link" href="#" target="_blank" rel="noopener noreferrer"></a>
       <button type="button" id="updateBannerDismiss" class="link-btn">Dismiss</button>
     </div>
+
+    <!-- Filled by showSignInBanner() in app.js when ACP refuses a change from a
+         device that has not signed in. The link opens another tab, so whatever
+         is typed on this page stays. -->
+    <div id="signInBanner" class="update-banner is-major" role="alert" hidden>
+      <span id="signInBannerText"></span>
+      <a id="signInBannerLink" class="update-link" href="/login" target="_blank" rel="noopener">Sign in</a>
+      <button type="button" id="signInBannerDismiss" class="link-btn">Dismiss</button>
+    </div>
   </header>
 
   <main class="layout">

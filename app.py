@@ -62,6 +62,7 @@ import math
 import mimetypes
 import os
 import re
+import secrets
 import sqlite3
 import subprocess
 import sys
@@ -141,7 +142,7 @@ MAX_ACQUIRED_HOURS = 100_000.0
 # first one, bumped by hand until a release process picks it up. The NINA
 # plugin polls GET /api/version to know when to refetch plans, so this
 # constant matters more for cache-busting than for human version pride.
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 
 REPO_ROOT = Path(__file__).resolve().parent
 data_path = acp_settings.data_path
@@ -323,6 +324,74 @@ def _api_auth_token() -> str:
     return (os.environ.get("ACP_API_TOKEN") or "").strip()
 
 
+# A token ACP makes for itself when other devices can reach it and the owner has
+# set no ACP_API_TOKEN. Only a change from another device needs it; viewing stays
+# open. ACP_API_TOKEN, when set, replaces it and covers every request.
+MADE_TOKEN_FILENAME = "access_token"
+_MADE_TOKEN_MIN_CHARS = 16
+_TOKEN_WAIT_S = 1.0
+_made_token = ""
+
+
+def _read_saved_token(path: Path) -> str:
+    """The token in the file, or "" when there is none or it is not whole."""
+    try:
+        saved = path.read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return ""
+    whole = len(saved) >= _MADE_TOKEN_MIN_CHARS and saved.isascii() and saved.isprintable()
+    return saved if whole else ""
+
+
+def _create_token_file(path: Path, token: str) -> bool:
+    """Save ``token`` in a new file, or return False when the file is there.
+    The system lets only one caller create it, so of two copies of ACP starting
+    together one wins. It is private from the moment it exists."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return False
+    try:
+        os.write(fd, (token + "\n").encode("ascii"))
+    finally:
+        os.close(fd)
+    return True
+
+
+def load_or_make_token(path: Path) -> str:
+    """The token saved at ``path``, or a new one saved there, readable by its
+    owner only where the system supports that. A folder ACP cannot write to
+    still gets a token, which lasts until ACP stops."""
+    saved = _read_saved_token(path)
+    if saved:
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        return saved
+    token = secrets.token_urlsafe(24)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if _create_token_file(path, token):
+            return token
+        # Another copy of ACP may have made the file a moment ago and not
+        # filled it in yet, so give it time before calling the file broken.
+        deadline = time.monotonic() + _TOKEN_WAIT_S
+        while time.monotonic() < deadline:
+            saved = _read_saved_token(path)
+            if saved:
+                return saved
+            time.sleep(0.02)
+        path.unlink(missing_ok=True)
+        if not _create_token_file(path, token):
+            return _read_saved_token(path) or token
+    except OSError as exc:
+        logging.warning("[acp] could not save the access token (%s), so a new one is made "
+                        "each time ACP starts. Make the data folder writable, or set "
+                        "ACP_API_TOKEN.", type(exc).__name__)
+    return token
+
+
 def _token_matches(supplied: str, token: str) -> bool:
     """Constant-time comparison of a bearer token that may not be ASCII.
 
@@ -360,7 +429,8 @@ if _api_auth_token():
             "[acp] ACP_API_TOKEN is shorter than 16 characters. It is the only thing "
             "standing between your archive and anyone who can reach the port.")
 else:
-    logging.info("[acp] API auth: OFF: set ACP_API_TOKEN to require a bearer token on /api/*")
+    logging.info("[acp] API auth: OFF: viewing is open, and changes from another device need the "
+                 "access token. Set ACP_API_TOKEN to require a token on every request")
 
 
 SESSION_COOKIE_NAME = "acp_session"
@@ -399,6 +469,38 @@ def _wants_html() -> bool:
     return "text/html" in accept
 
 
+def _credential_matches(token: str) -> bool:
+    """The request carries ``token`` as a bearer header, or the session cookie
+    that signing in with it set."""
+    auth_header = request.headers.get("Authorization", "")
+    supplied = auth_header[len("Bearer "):] if auth_header.startswith("Bearer ") else ""
+    if supplied and _token_matches(supplied, token):
+        return True
+    cookie = request.cookies.get(SESSION_COOKIE_NAME, "")
+    # Bytes, because compare_digest refuses a str that is not ASCII.
+    return bool(cookie) and hmac.compare_digest(
+        cookie.encode("utf-8", "replace"), _session_cookie_value(token).encode("ascii"))
+
+
+def made_token_presented() -> bool:
+    """This request carries the token ACP made. Always False when the owner set
+    ACP_API_TOKEN, which replaces it."""
+    return bool(_made_token) and not _api_auth_token() and _credential_matches(_made_token)
+
+
+# For extensions, which skip it when the attribute is missing.
+app.made_token_presented = made_token_presented
+
+
+def _login_page(next_path: str, **extra) -> str:
+    return render_template("login.html", next_path=next_path,
+                           made_token=not _api_auth_token(), **extra)
+
+
+# Methods that only look. Every route that both reads and saves tests for these.
+_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
 # Paths that answer before any credential exists. The login form itself, and
 # the favicon, so a signed-out tab is not a broken-image icon.
 _UNGATED_PATHS = ("/login", "/favicon.ico")
@@ -406,7 +508,8 @@ _UNGATED_PATHS = ("/login", "/favicon.ico")
 
 @app.before_request
 def _api_gate():
-    """Access gate for the whole app, off by default.
+    """Access gate for the whole app, off unless the owner set ACP_API_TOKEN.
+    The token ACP makes for itself does not turn it on: see _write_guard.
 
     This used to cover /api/* only, on the reasoning that the API is the
     surface a plugin or curl would hit. The effect was that setting
@@ -430,20 +533,22 @@ def _api_gate():
     if request.path in _UNGATED_PATHS:
         return None
 
-    auth_header = request.headers.get("Authorization", "")
-    supplied = auth_header[len("Bearer "):] if auth_header.startswith("Bearer ") else ""
-    if supplied and _token_matches(supplied, token):
-        return None
-
-    cookie = request.cookies.get(SESSION_COOKIE_NAME, "")
-    if cookie and hmac.compare_digest(cookie, _session_cookie_value(token)):
+    if _credential_matches(token):
         return None
 
     if _wants_html() and request.method == "GET":
         # Rendered in place rather than redirected to, so the address bar
         # keeps the URL the user asked for and signing in lands them there.
-        return render_template("login.html", next_path=request.full_path), 401
+        return _login_page(request.full_path), 401
     return jsonify({"error": "unauthorized"}), 401
+
+
+@app.before_request
+def _access_checks():
+    """The Host check, then the check on changes. Registered here, ahead of the
+    extensions, so an extension's own before_request hook only ever sees a
+    request that passed. Both are defined further down and looked up per call."""
+    return _host_guard() or _write_guard()
 
 
 # Bodies below this are left alone: the gzip header and the CPU cost are not
@@ -527,21 +632,22 @@ def _safe_next_path(candidate: str) -> str:
 def login():
     """Exchange the access token for a session cookie.
 
-    A GET here when no token is configured, or when the caller already has a
-    valid cookie, just goes to the app: there is nothing to sign in to.
+    A GET here when there is no token just goes to the app: there is nothing
+    to sign in to. A browser already signed in with the token ACP made is told
+    so, because the page that sent it here is still open in another tab.
     """
-    token = _api_auth_token()
+    token = _api_auth_token() or _made_token
     if not token:
         return redirect("/")
-    if request.method == "GET":
-        return render_template("login.html", next_path="/"), 200
+    if request.method in _READ_METHODS:
+        return _login_page(_safe_next_path(request.args.get("next") or "/"),
+                           signed_in=made_token_presented()), 200
 
     supplied = (request.form.get("token") or "").strip()
     if not _token_matches(supplied, token):
         logging.warning("[acp] failed sign-in attempt from %s", _safe_log(request.remote_addr))
-        return render_template("login.html",
-                               next_path=_safe_next_path(request.form.get("next") or "/"),
-                               error="That token was not accepted."), 401
+        return _login_page(_safe_next_path(request.form.get("next") or "/"),
+                           error="That token was not accepted."), 401
 
     target = _safe_next_path(request.form.get("next") or "/")
     resp = redirect(target)
@@ -2847,7 +2953,7 @@ def _validate_saved_search(s: dict) -> str | None:
 
 @app.route("/api/saved-searches", methods=["GET", "POST"])
 def api_saved_searches():
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         return jsonify(load_saved_searches())
     payload = request.get_json(silent=True) or {}
     err = _validate_saved_search(payload)
@@ -3526,7 +3632,7 @@ def _validate_site(s: dict) -> str | None:
 
 @app.route("/api/sites", methods=["GET", "POST"])
 def api_sites():
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         return jsonify(load_sites())
     payload = request.get_json(silent=True) or {}
     sites = payload.get("sites")
@@ -3667,7 +3773,7 @@ def api_destinations():
     POST replaces the full list: partial updates not supported (low
     cardinality, simpler UI).
     """
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         data = load_destinations()
         out = {**data, "destinations": [
             {**d, "ts_db_available": _ts_db_file_exists(d["ts_db_path"])}
@@ -4343,7 +4449,7 @@ def _gear_post_old_page(payload: dict, base: dict):
 
 @app.route("/api/gear", methods=["GET", "POST"])
 def api_gear():
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         return jsonify(_gear_response(load_gear()))
     payload = request.get_json(silent=True) or {}
     if "telescopes" not in payload or "cameras" not in payload:
@@ -4975,7 +5081,7 @@ def _with_goals_view(plan):
 @_holds_plans_lock
 def api_plans():
     data = load_plans()
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         tokens = _PLAN_EXPAND_TOKENS.intersection(
             t.strip() for t in (request.args.get("expand") or "").split(",")
         )
@@ -5052,7 +5158,7 @@ def api_plan(plan_id: str):
     idx = next((i for i, p in enumerate(plans) if p.get("id") == plan_id), None)
     if idx is None:
         return jsonify({"error": "not found"}), 404
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         return jsonify(_with_goals_view(plans[idx]))
     if request.method == "DELETE":
         gone = plans.pop(idx)
@@ -6091,6 +6197,12 @@ def _activity_route(fn):
     return wrapper
 
 
+OTHER_ADDRESS = (
+    "ACP refused this change because the page that sent it is at a different address from "
+    "ACP. Open ACP itself in the browser and try again. If ACP is behind a proxy, set the "
+    "proxy to pass on the Host header, or to send X-Forwarded-Host.")
+
+
 def _origin_refused():
     """A browser write whose Origin is another site is refused. A caller with
     no Origin header (the plugin, curl, a test) is not a browser."""
@@ -6104,13 +6216,13 @@ def _origin_refused():
         allowed.add(forwarded)
     if seen in allowed:
         return None
-    return jsonify({"error": "cross-origin write refused"}), 403
+    return jsonify({"error": OTHER_ADDRESS, "code": "other_address"}), 403
 
 
 @app.route("/api/activity/events", methods=["POST"])
 @_activity_route
 def api_activity_events():
-    if not _api_auth_token():
+    if not _api_auth_token() and not made_token_presented():
         return jsonify({"error": "ACP needs an access token set before it accepts activity events"}), 403
     # Above the 1 MB every other route has; set before the body is read.
     request.max_content_length = activity.MAX_BODY_BYTES
@@ -6202,7 +6314,7 @@ def api_activity_restore(event_id: int):
 @app.route("/api/activity/prefs", methods=["GET", "PUT"])
 @_activity_route
 def api_activity_prefs():
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         return jsonify(activity.get_prefs())
     refused = _origin_refused()
     if refused:
@@ -6267,7 +6379,7 @@ def api_target_overrides():
     """Per-target state the user sets manually: primarily the finished flag for
     targets that have no plan but should still be treated as done. Keyed by
     target_id (string) to survive JSON round-trips cleanly."""
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         data = load_target_overrides()
         return jsonify({
             "version": data.get("version", 1),
@@ -6303,7 +6415,7 @@ def api_hidden():
     It never changes a plan's state, and it never deletes anything.
     Target keys are the manifest target_id, stored as a string.
     """
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         return jsonify(load_hidden())
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
@@ -7577,12 +7689,19 @@ def _shortcuts_available() -> bool:
     return _packaged() and acp_shortcuts.available()
 
 
+# Headers a proxy adds. Anyone can send them, so having one only ever takes trust
+# away. _origin_refused also reads X-Forwarded-Host, to accept a proxy's public
+# name, and a request that has it is no longer treated as coming from here.
+_PROXY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
+                  "X-Real-IP", "Forwarded")
+
+
 def _client_is_loopback() -> bool:
     """A request from this machine that no proxy relayed. A proxy on the same
-    machine makes every client look like 127.0.0.1, so any X-Forwarded-For
-    header means the address says nothing."""
+    machine makes every client look like 127.0.0.1, so any header a proxy adds
+    means the address says nothing."""
     return (request.remote_addr in _LOOPBACK_ADDRS
-            and "X-Forwarded-For" not in request.headers)
+            and not any(name in request.headers for name in _PROXY_HEADERS))
 
 
 def _request_hostname() -> str:
@@ -7610,15 +7729,15 @@ def _extra_allowed_hosts() -> frozenset[str]:
 
 
 def _authorised_client() -> bool:
-    """With a token set the gate has already demanded a bearer header or the
-    session cookie, so the request is authorised. Without one, only a
-    loopback client addressing us by a loopback name is."""
-    if _api_auth_token():
+    """With ACP_API_TOKEN set the gate has already demanded a bearer header or
+    the session cookie, so the request is authorised. Without it, a loopback
+    client addressing us by a loopback name is, and so is a request carrying
+    the token ACP made."""
+    if _api_auth_token() or made_token_presented():
         return True
     return _client_is_loopback() and _host_is_loopback()
 
 
-@app.before_request
 def _host_guard():
     """DNS rebinding: with no token set, answer only to a loopback Host name.
     A page on another site that rebinds its name to 127.0.0.1 still sends its
@@ -7628,8 +7747,8 @@ def _host_guard():
 
     A source or Docker install behind a reverse proxy, or reached by its LAN
     address, lists those names in ACP_ALLOWED_HOSTS. A packaged build has no
-    proxy and ignores that list. The names in it pass this check only: the
-    restricted routes still demand a loopback name (see _restricted_refusal)."""
+    proxy and ignores that list. The names in it pass this check only: a change
+    still needs a loopback name or the access token (see _write_guard)."""
     if _api_auth_token() or _host_is_loopback():
         return None
     if not _packaged() and _request_hostname() in _extra_allowed_hosts():
@@ -7637,15 +7756,59 @@ def _host_guard():
     return jsonify({"error": "bad_host"}), 400
 
 
+SIGN_IN_NEEDED = (
+    "This device needs ACP's access token before it can make changes. Sign in once in a "
+    "browser at /login on this address, or paste the token into the NINA plugin's options. "
+    "ACP shows the token in its log when it starts.")
+NO_TOKEN_YET = (
+    "ACP only accepts changes from the computer it runs on. To allow this device, set "
+    "ACP_API_TOKEN where ACP runs, restart it, then sign in here with that token.")
+
+
 def _caller_refusal():
-    """With no token, refuse anyone but a loopback client using a loopback
-    name. With a token the gate has already checked the caller."""
-    if not _api_auth_token():
-        if not _client_is_loopback():
-            return jsonify({"error": "forbidden"}), 403
-        if not _host_is_loopback():
-            return jsonify({"error": "bad_host"}), 400
-    return None
+    """Refuse a caller that is not authorised, and say how to become one.
+    ``error`` is a sentence because the page and the NINA plugin show it as it
+    is; ``code`` is for programs."""
+    if _authorised_client():
+        return None
+    if _made_token:
+        return jsonify({"error": SIGN_IN_NEEDED, "code": "sign_in_needed"}), 403
+    return jsonify({"error": NO_TOKEN_YET, "code": "no_token"}), 403
+
+
+# The only routes with another method that answer any caller, by endpoint name.
+_OPEN_TO_ANY_CALLER = frozenset({
+    "login",                         # signing in is how a device gets the cookie
+    "api_visibility_panels",         # works out visibility for the page, saves nothing
+    "api_visibility_panels_batch",   # the same for several plans
+})
+
+
+def _write_guard():
+    """With no ACP_API_TOKEN, a change needs an authorised client and must not
+    come from another website's page. It runs for every route, an extension's
+    included, so a new one is covered without asking. With ACP_API_TOKEN set,
+    _api_gate has already checked the caller, and its SameSite=Strict cookie
+    does not travel with another site's request.
+
+    A route that can save answers GET and its own saving methods only, whoever
+    asks and whether or not a token is set."""
+    rule = request.url_rule
+    if request.method == "HEAD" and rule is not None and rule.methods - _READ_METHODS:
+        resp = jsonify({"error": "method not allowed"})
+        resp.headers["Allow"] = ", ".join(sorted(rule.methods - {"HEAD"}))
+        return resp, 405
+    if _api_auth_token() or request.method in _READ_METHODS:
+        return None
+    if request.endpoint not in _OPEN_TO_ANY_CALLER:
+        refused = _caller_refusal()
+        if refused:
+            return refused
+    refused = _origin_refused()
+    if refused and request.endpoint == "login":
+        # A person is looking at a form here, so they get the page back.
+        return _login_page("/", error=OTHER_ADDRESS), 403
+    return refused
 
 
 def _restricted_refusal():
@@ -7879,7 +8042,7 @@ def api_settings_adopt_env():
 def setup_page():
     """The first-run and settings page. It carries no local path: the script
     asks /api/settings, which hides paths from anyone not authorised."""
-    return render_template("setup.html", version=VERSION)
+    return render_template("setup.html", version=VERSION, can_sign_in=bool(_made_token))
 
 
 @app.route("/api/scan/start", methods=["POST"])
@@ -8072,6 +8235,35 @@ def effective_bind_host(env=None) -> str:
         if value:
             return value
     return "127.0.0.1"
+
+
+def reachable_from_other_devices() -> bool:
+    """ACP listens beyond this computer, or the owner listed a name for other
+    devices to use. A packaged build does neither."""
+    if _packaged():
+        return False
+    return (effective_bind_host().strip("[]").lower() not in _LOOPBACK_HOSTS
+            or bool(_extra_allowed_hosts()))
+
+
+def prepare_made_token() -> None:
+    """Load or make the access token at startup, and log it once so a Docker
+    user can find it with `docker logs`. Done here and not on the first refused
+    request, so a stranger can cause neither a file nor a log line."""
+    global _made_token
+    _made_token = ""
+    if _api_auth_token() or not reachable_from_other_devices():
+        return
+    _made_token = load_or_make_token(data_path(MADE_TOKEN_FILENAME))
+    logging.info("[acp] Access token for changes from another device: %s (sign in once at /login "
+                 "on that device, or paste it into the NINA plugin's options)", _made_token)
+
+
+# `python app.py` runs this file as __main__, and an extension that imports "app"
+# then loads a second copy, which serves nothing. Only the one serving makes and
+# logs the token.
+if __name__ == "__main__" or not hasattr(sys.modules.get("__main__"), "prepare_made_token"):
+    prepare_made_token()
 
 
 if __name__ == "__main__":
