@@ -315,10 +315,13 @@ def report_error(message: str, log_path: Path | str, platform: str | None = None
 
 def make_server(wsgi_app, port: int):
     """A waitress server bound to loopback only, so a port clash fails here and
-    not later in a thread. HOST is ignored."""
+    not later in a thread. HOST is ignored. Waitress drops the headers a proxy
+    adds unless told otherwise, and the app needs them to tell a visitor a proxy
+    passed on from someone at this computer (_client_is_loopback in app.py)."""
     import waitress
     try:
-        return waitress.create_server(wsgi_app, host=LOOPBACK, port=port, threads=4)
+        return waitress.create_server(wsgi_app, host=LOOPBACK, port=port, threads=4,
+                                      clear_untrusted_proxy_headers=False)
     except OSError as exc:
         raise LauncherError(f"ACP could not use port {port}. Another program may already be "
                             f"using it. Close that program, or set a different port in the "

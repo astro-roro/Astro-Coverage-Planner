@@ -253,7 +253,7 @@ ACP is intended to run on your own machine, behind your own firewall, against yo
 
 ### Other devices and the access token
 
-On the computer ACP runs on, you never need a token. To open ACP from another device, start it with `HOST=0.0.0.0` and list the address you will type in `ACP_ALLOWED_HOSTS`, for example `ACP_ALLOWED_HOSTS=192.0.2.20`. That device can then look at everything straight away. To make changes from it:
+On the computer ACP runs on, you need no token as long as you open it as `localhost` or `127.0.0.1`. Opened by the computer's network address or name, or through Docker or a proxy, it treats you as another device. To open ACP from another device, start it with `HOST=0.0.0.0` and list the address you will type in `ACP_ALLOWED_HOSTS`, for example `ACP_ALLOWED_HOSTS=192.0.2.20`. That device can then look at everything straight away. To make changes from it:
 
 1. Find the access token. ACP makes one by itself and shows it in its log each time it starts (`docker logs <container>` in Docker). It is also in the file `access_token` in [the data folder](#the-data-folder).
 2. In a browser, open `/login` at ACP's address, or press **Sign in** when ACP says the device needs the token. The browser stays signed in for 30 days.

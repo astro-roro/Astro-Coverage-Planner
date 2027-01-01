@@ -329,33 +329,62 @@ def _api_auth_token() -> str:
 # open. ACP_API_TOKEN, when set, replaces it and covers every request.
 MADE_TOKEN_FILENAME = "access_token"
 _MADE_TOKEN_MIN_CHARS = 16
+_TOKEN_WAIT_S = 1.0
 _made_token = ""
+
+
+def _read_saved_token(path: Path) -> str:
+    """The token in the file, or "" when there is none or it is not whole."""
+    try:
+        saved = path.read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return ""
+    whole = len(saved) >= _MADE_TOKEN_MIN_CHARS and saved.isascii() and saved.isprintable()
+    return saved if whole else ""
+
+
+def _create_token_file(path: Path, token: str) -> bool:
+    """Save ``token`` in a new file, or return False when the file is there.
+    The system lets only one caller create it, so of two copies of ACP starting
+    together one wins. It is private from the moment it exists."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return False
+    try:
+        os.write(fd, (token + "\n").encode("ascii"))
+    finally:
+        os.close(fd)
+    return True
 
 
 def load_or_make_token(path: Path) -> str:
     """The token saved at ``path``, or a new one saved there, readable by its
     owner only where the system supports that. A folder ACP cannot write to
     still gets a token, which lasts until ACP stops."""
-    try:
-        saved = path.read_text(encoding="utf-8").strip()
-    except (OSError, ValueError):
-        saved = ""
-    if len(saved) >= _MADE_TOKEN_MIN_CHARS and saved.isascii() and saved.isprintable():
+    saved = _read_saved_token(path)
+    if saved:
         try:
             os.chmod(path, 0o600)
         except OSError:
             pass
         return saved
     token = secrets.token_urlsafe(24)
-    tmp = path.with_name(path.name + ".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp.unlink(missing_ok=True)
-        # Created private, so it is never readable by others even for a moment.
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(token + "\n")
-        os.replace(tmp, path)
+        if _create_token_file(path, token):
+            return token
+        # Another copy of ACP may have made the file a moment ago and not
+        # filled it in yet, so give it time before calling the file broken.
+        deadline = time.monotonic() + _TOKEN_WAIT_S
+        while time.monotonic() < deadline:
+            saved = _read_saved_token(path)
+            if saved:
+                return saved
+            time.sleep(0.02)
+        path.unlink(missing_ok=True)
+        if not _create_token_file(path, token):
+            return _read_saved_token(path) or token
     except OSError as exc:
         logging.warning("[acp] could not save the access token (%s), so a new one is made "
                         "each time ACP starts. Make the data folder writable, or set "
@@ -468,6 +497,10 @@ def _login_page(next_path: str, **extra) -> str:
                            made_token=not _api_auth_token(), **extra)
 
 
+# Methods that only look. Every route that both reads and saves tests for these.
+_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
 # Paths that answer before any credential exists. The login form itself, and
 # the favicon, so a signed-out tab is not a broken-image icon.
 _UNGATED_PATHS = ("/login", "/favicon.ico")
@@ -508,6 +541,14 @@ def _api_gate():
         # keeps the URL the user asked for and signing in lands them there.
         return _login_page(request.full_path), 401
     return jsonify({"error": "unauthorized"}), 401
+
+
+@app.before_request
+def _access_checks():
+    """The Host check, then the check on changes. Registered here, ahead of the
+    extensions, so an extension's own before_request hook only ever sees a
+    request that passed. Both are defined further down and looked up per call."""
+    return _host_guard() or _write_guard()
 
 
 # Bodies below this are left alone: the gzip header and the CPU cost are not
@@ -598,7 +639,7 @@ def login():
     token = _api_auth_token() or _made_token
     if not token:
         return redirect("/")
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         return _login_page(_safe_next_path(request.args.get("next") or "/"),
                            signed_in=made_token_presented()), 200
 
@@ -2912,7 +2953,7 @@ def _validate_saved_search(s: dict) -> str | None:
 
 @app.route("/api/saved-searches", methods=["GET", "POST"])
 def api_saved_searches():
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         return jsonify(load_saved_searches())
     payload = request.get_json(silent=True) or {}
     err = _validate_saved_search(payload)
@@ -3591,7 +3632,7 @@ def _validate_site(s: dict) -> str | None:
 
 @app.route("/api/sites", methods=["GET", "POST"])
 def api_sites():
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         return jsonify(load_sites())
     payload = request.get_json(silent=True) or {}
     sites = payload.get("sites")
@@ -3732,7 +3773,7 @@ def api_destinations():
     POST replaces the full list: partial updates not supported (low
     cardinality, simpler UI).
     """
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         data = load_destinations()
         out = {**data, "destinations": [
             {**d, "ts_db_available": _ts_db_file_exists(d["ts_db_path"])}
@@ -4408,7 +4449,7 @@ def _gear_post_old_page(payload: dict, base: dict):
 
 @app.route("/api/gear", methods=["GET", "POST"])
 def api_gear():
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         return jsonify(_gear_response(load_gear()))
     payload = request.get_json(silent=True) or {}
     if "telescopes" not in payload or "cameras" not in payload:
@@ -5040,7 +5081,7 @@ def _with_goals_view(plan):
 @_holds_plans_lock
 def api_plans():
     data = load_plans()
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         tokens = _PLAN_EXPAND_TOKENS.intersection(
             t.strip() for t in (request.args.get("expand") or "").split(",")
         )
@@ -5117,7 +5158,7 @@ def api_plan(plan_id: str):
     idx = next((i for i, p in enumerate(plans) if p.get("id") == plan_id), None)
     if idx is None:
         return jsonify({"error": "not found"}), 404
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         return jsonify(_with_goals_view(plans[idx]))
     if request.method == "DELETE":
         gone = plans.pop(idx)
@@ -6156,6 +6197,12 @@ def _activity_route(fn):
     return wrapper
 
 
+OTHER_ADDRESS = (
+    "ACP refused this change because the page that sent it is at a different address from "
+    "ACP. Open ACP itself in the browser and try again. If ACP is behind a proxy, set the "
+    "proxy to pass on the Host header, or to send X-Forwarded-Host.")
+
+
 def _origin_refused():
     """A browser write whose Origin is another site is refused. A caller with
     no Origin header (the plugin, curl, a test) is not a browser."""
@@ -6169,7 +6216,7 @@ def _origin_refused():
         allowed.add(forwarded)
     if seen in allowed:
         return None
-    return jsonify({"error": "cross-origin write refused"}), 403
+    return jsonify({"error": OTHER_ADDRESS, "code": "other_address"}), 403
 
 
 @app.route("/api/activity/events", methods=["POST"])
@@ -6267,7 +6314,7 @@ def api_activity_restore(event_id: int):
 @app.route("/api/activity/prefs", methods=["GET", "PUT"])
 @_activity_route
 def api_activity_prefs():
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         return jsonify(activity.get_prefs())
     refused = _origin_refused()
     if refused:
@@ -6332,7 +6379,7 @@ def api_target_overrides():
     """Per-target state the user sets manually: primarily the finished flag for
     targets that have no plan but should still be treated as done. Keyed by
     target_id (string) to survive JSON round-trips cleanly."""
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         data = load_target_overrides()
         return jsonify({
             "version": data.get("version", 1),
@@ -6368,7 +6415,7 @@ def api_hidden():
     It never changes a plan's state, and it never deletes anything.
     Target keys are the manifest target_id, stored as a string.
     """
-    if request.method == "GET":
+    if request.method in _READ_METHODS:
         return jsonify(load_hidden())
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
@@ -7642,12 +7689,19 @@ def _shortcuts_available() -> bool:
     return _packaged() and acp_shortcuts.available()
 
 
+# Headers a proxy adds. Anyone can send them, so having one only ever takes trust
+# away. _origin_refused also reads X-Forwarded-Host, to accept a proxy's public
+# name, and a request that has it is no longer treated as coming from here.
+_PROXY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
+                  "X-Real-IP", "Forwarded")
+
+
 def _client_is_loopback() -> bool:
     """A request from this machine that no proxy relayed. A proxy on the same
-    machine makes every client look like 127.0.0.1, so any X-Forwarded-For
-    header means the address says nothing."""
+    machine makes every client look like 127.0.0.1, so any header a proxy adds
+    means the address says nothing."""
     return (request.remote_addr in _LOOPBACK_ADDRS
-            and "X-Forwarded-For" not in request.headers)
+            and not any(name in request.headers for name in _PROXY_HEADERS))
 
 
 def _request_hostname() -> str:
@@ -7684,7 +7738,6 @@ def _authorised_client() -> bool:
     return _client_is_loopback() and _host_is_loopback()
 
 
-@app.before_request
 def _host_guard():
     """DNS rebinding: with no token set, answer only to a loopback Host name.
     A page on another site that rebinds its name to 127.0.0.1 still sends its
@@ -7723,7 +7776,6 @@ def _caller_refusal():
     return jsonify({"error": NO_TOKEN_YET, "code": "no_token"}), 403
 
 
-_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # The only routes with another method that answer any caller, by endpoint name.
 _OPEN_TO_ANY_CALLER = frozenset({
     "login",                         # signing in is how a device gets the cookie
@@ -7732,20 +7784,31 @@ _OPEN_TO_ANY_CALLER = frozenset({
 })
 
 
-@app.before_request
 def _write_guard():
     """With no ACP_API_TOKEN, a change needs an authorised client and must not
     come from another website's page. It runs for every route, an extension's
     included, so a new one is covered without asking. With ACP_API_TOKEN set,
     _api_gate has already checked the caller, and its SameSite=Strict cookie
-    does not travel with another site's request."""
+    does not travel with another site's request.
+
+    A route that can save answers GET and its own saving methods only, whoever
+    asks and whether or not a token is set."""
+    rule = request.url_rule
+    if request.method == "HEAD" and rule is not None and rule.methods - _READ_METHODS:
+        resp = jsonify({"error": "method not allowed"})
+        resp.headers["Allow"] = ", ".join(sorted(rule.methods - {"HEAD"}))
+        return resp, 405
     if _api_auth_token() or request.method in _READ_METHODS:
         return None
     if request.endpoint not in _OPEN_TO_ANY_CALLER:
         refused = _caller_refusal()
         if refused:
             return refused
-    return _origin_refused()
+    refused = _origin_refused()
+    if refused and request.endpoint == "login":
+        # A person is looking at a form here, so they get the page back.
+        return _login_page("/", error=OTHER_ADDRESS), 403
+    return refused
 
 
 def _restricted_refusal():

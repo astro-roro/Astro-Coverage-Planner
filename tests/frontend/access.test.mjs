@@ -28,7 +28,7 @@ describe("signInNotice", () => {
   });
 
   it("leaves every other refusal to its own message", () => {
-    assert.equal(signInNotice(403, { error: "cross-origin write refused" }), null);
+    assert.equal(signInNotice(403, { error: "Another address.", code: "other_address" }), null);
     assert.equal(signInNotice(400, REFUSED), null);
     assert.equal(signInNotice(403, null), null);
   });

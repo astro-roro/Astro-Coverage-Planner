@@ -65,7 +65,7 @@ By default ACP binds to `127.0.0.1`, anyone who can reach it can read, and only 
 
 ### Changes from another device
 
-On the computer ACP runs on, nothing needs a token. Any other device can look at everything but needs ACP's access token to change anything, which means every `POST`, `PUT`, `PATCH` and `DELETE`, the ones extensions add included.
+On the computer ACP runs on, opened as `localhost` or `127.0.0.1`, nothing needs a token. Any other device can look at everything but needs ACP's access token to change anything, which means every `POST`, `PUT`, `PATCH` and `DELETE`, the ones extensions add included.
 
 ACP makes that token itself when it starts, if other devices could reach it (`HOST` is not a loopback address, or `ACP_ALLOWED_HOSTS` is set) and you have not set `ACP_API_TOKEN`. It logs the token once per start, as `Access token for changes from another device`, and keeps it in the file `access_token` in [the data folder](setup-archive.md#the-data-folder), readable by its owner only where the system supports that. Delete the file and restart to get a new token, which signs every device out. No route returns it.
 
@@ -81,12 +81,12 @@ Without it, a change answers 403 with a sentence in `error` that says what to do
 
 Three routes answer any device although they are `POST`: `/login`, and `/api/visibility/panels` and `/api/visibility/panels/batch`, which work out when targets are up and save nothing.
 
-"The same computer" means a connection from `127.0.0.1` or `::1`, with no `X-Forwarded-For` header and a `Host` of `localhost`, `127.0.0.1` or `[::1]`. Two cases to know about:
+"The same computer" means a connection from `127.0.0.1` or `::1`, with a `Host` of `localhost`, `127.0.0.1` or `[::1]` and none of the headers a proxy adds (`X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`, `Forwarded`). Opening ACP by the computer's network address or name counts as another device, even on that computer. Two cases to know about:
 
 - **Docker.** A browser or a NINA plugin on the Docker host reaches the container from Docker's own network, so it counts as another device and needs the token once.
-- **A reverse proxy on the same computer.** A proxy that sends neither `X-Forwarded-For` nor the original `Host` makes every visitor look like the same computer. Set `ACP_API_TOKEN` whenever ACP is behind a proxy.
+- **A reverse proxy on the same computer.** Visitors it passes on count as other devices when it sends any of those headers. If it sends none of them and replaces the `Host` with a local one, ACP cannot tell its visitors from you. Set `ACP_API_TOKEN` whenever ACP is behind a proxy.
 
-With `ACP_API_TOKEN` unset, a change whose `Origin` is another website is refused with 403 wherever it comes from, signed in or not.
+With `ACP_API_TOKEN` unset, a change whose `Origin` is at a different address from ACP is refused with 403 and the code `other_address`, wherever it comes from and signed in or not. The address is compared with `Host` and with `X-Forwarded-Host`. So a proxy that rewrites `Host` without sending `X-Forwarded-Host` needs `ACP_API_TOKEN`, or signing in and saving are refused. Settings, scans, destinations, the sync export and the Activity tab make this check even with the token set, so the better fix is to have the proxy pass on `Host` or send `X-Forwarded-Host`.
 
 ### Optional bearer-token auth
 
@@ -112,7 +112,7 @@ The routes behind the settings file described in [the archive setup guide](setup
 
 `GET /api/settings` answers every client with `version`, `first_run` (no folders set and no manifest yet), `writable` (false when ACP has no folder it can write a settings file to, and always false inside a container), `error` (`null`, or `settings_file_corrupt`), `packaged` (true when a launcher started ACP), `shortcuts` (`{available, value}`), `update_check` (`{value, locked}`, locked when `ACP_UPDATE_CHECK` is set) and `keys`. Each entry in `keys` has `source` (`env`, `file` or `default`) and `locked` (true when the environment sets it), and a `value` except that `fits_roots`, `manifest_path` and `export_dirs` carry no `value` for a client that is not authorised. An authorised client also gets `data_dir`.
 
-An authorised client is one that sent the bearer token or session cookie, or, when `ACP_API_TOKEN` is not set, one connecting from the same machine (`127.0.0.1`, `::1`) with no `X-Forwarded-For` header and a `Host` of `localhost`, `127.0.0.1` or `[::1]`. The `Host` rule stops a web page on another site from reaching ACP through a DNS name it has pointed at your machine.
+An authorised client is one that sent the bearer token or session cookie, or, when `ACP_API_TOKEN` is not set, one connecting from the same machine (`127.0.0.1`, `::1`) with no proxy header and a `Host` of `localhost`, `127.0.0.1` or `[::1]`. The `Host` rule stops a web page on another site from reaching ACP through a DNS name it has pointed at your machine.
 
 `PUT /api/settings` and `POST /api/settings/adopt-env` need an authorised client and `Content-Type: application/json`, and refuse a cross-site `Origin`. Errors are `{"error": <code>}`:
 

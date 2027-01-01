@@ -8,21 +8,32 @@ view is replaced by a marker, so "refused" means the view never ran.
 """
 from __future__ import annotations
 
+import contextlib
+import http.client
 import json
 import logging
 import os
+import re
+import shlex
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
+
+import waitress
+from waitress.adjustments import Adjustments
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import app as app_module  # noqa: E402
+import launcher  # noqa: E402
 from app import app  # noqa: E402
+from test_launcher import free_port  # noqa: E402
 from test_settings import run_python  # noqa: E402
 
 LAN = {"REMOTE_ADDR": "192.0.2.50"}
@@ -38,9 +49,21 @@ OPEN_ROUTES = {
 }
 
 EXTENSION = '''
+from flask import request
+
 def register(app):
+    app.probe_seen = []
+
+    @app.before_request
+    def probe_hook():
+        app.probe_seen.append(request.method + " " + request.path)
+
     @app.route("/ext-page-write", methods=["POST", "PATCH"])
     def probe_ext_write():
+        return "ok"
+
+    @app.route("/ext-page-both", methods=["GET", "POST"])
+    def probe_ext_both():
         return "ok"
 '''
 
@@ -68,10 +91,14 @@ bearer = {"Authorization": "Bearer " + token}
 def url(rule):
     return re.sub(r"<[^>]+>", "x", re.sub(r"<int:[^>]+>", "1", rule))
 
-writes, reads = [], []
+writes, reads, heads, saving = [], [], [], set()
 for rule in m.app.url_map.iter_rules():
     for method in sorted(rule.methods - {"HEAD", "OPTIONS"}):
         (reads if method == "GET" else writes).append((method, rule.rule))
+    if "HEAD" in rule.methods:
+        heads.append(("HEAD", rule.rule))
+        if rule.methods - {"GET", "HEAD", "OPTIONS"}:
+            saving.add("HEAD " + rule.rule)
 
 def walk(routes, headers=None, client=None, **kw):
     out = {}
@@ -124,7 +151,16 @@ out = {
     "other_site": walk(writes, EVIL),
     "other_site_signed_in": walk(writes, EVIL, client=signed_in, environ_base=LAN),
     "unknown": m.app.test_client().post("/no/such/route", environ_base=LAN).status_code,
+    "saving": sorted(saving),
+    "head_local": walk(heads),
+    "head_lan": walk(heads, environ_base=LAN),
+    "head_lan_bearer": walk(heads, bearer, environ_base=LAN),
 }
+m.app.probe_seen.clear()
+walk(writes, environ_base=LAN)
+walk(writes, EVIL)
+walk(writes, {"Host": "rebound.example"})
+out["hook_saw"] = sorted(set(m.app.probe_seen))
 os.environ["ACP_ALLOWED_HOSTS"] = "acp.example"
 out["listed_name"] = walk(writes, {"Host": "acp.example"})
 owner = "owner-token-for-tests-0123456789"
@@ -132,7 +168,73 @@ os.environ["ACP_API_TOKEN"] = owner
 out["owner_none"] = walk(writes + reads, environ_base=LAN)
 out["owner_made_token"] = walk(writes, bearer, environ_base=LAN)
 out["owner_bearer"] = walk(writes, {"Authorization": "Bearer " + owner, **EVIL}, environ_base=LAN)
+out["head_owner_none"] = walk(heads, environ_base=LAN)
+out["head_owner_bearer"] = walk(heads, {"Authorization": "Bearer " + owner}, environ_base=LAN)
 out["token_log_lines"] = [l for l in lines if token in l]
+print(json.dumps(out))
+'''
+
+# The stored files themselves, with the real views. Every path that both reads
+# and saves has a body here that would change its file if it were saved.
+STORES = r'''
+import json, os
+import app as m
+LAN = {"REMOTE_ADDR": "192.0.2.50"}
+OWNER = "owner-token-for-tests-0123456789"
+
+def plan(pid, name):
+    return {"id": pid, "project_name": name,
+            "target": {"name": name, "center_ra_deg": 100.0, "center_dec_deg": -30.0}}
+chip = next(iter(m.activity.DEFAULT_CHIPS))
+bodies = {
+    "/api/plans": plan("two", "Two"),
+    "/api/plans/<plan_id>": plan("one", "Renamed"),
+    "/api/gear": {"telescopes": [{"id": "t2", "name": "Two", "focal_length_mm": 500.0}], "cameras": []},
+    "/api/sites": {"sites": [{"id": "s2", "name": "Two", "lat": 1, "lon": 2}]},
+    "/api/destinations": {"destinations": [
+        {"id": "d2", "label": "Two", "kind": "shared_file", "export_path": "/data/archive/two.zip"}]},
+    "/api/saved-searches": {"name": "Two", "source_id": "s"},
+    "/api/target-overrides": {"target_id": "7", "finished": True},
+    "/api/hidden": {"kind": "targets", "key": "7", "hidden": True},
+    "/api/activity/prefs": {"chips": {chip: not m.activity.DEFAULT_CHIPS[chip]}},
+}
+both = {r.rule: sorted(r.methods - {"GET", "HEAD", "OPTIONS"}) for r in m.app.url_map.iter_rules()
+        if "GET" in r.methods and r.methods - {"GET", "HEAD", "OPTIONS"} and r.rule != "/login"}
+
+def stored():
+    files = {p.name: p.read_text(encoding="utf-8") for p in m.data_path("").glob("*.json")}
+    return {**files, "prefs": m.activity.get_prefs()}
+
+def send(method, rule, **kw):
+    return m.app.test_client().open(rule.replace("<plan_id>", "one"), method=method, **kw)
+
+def head_all():
+    got = {}
+    for rule in both:
+        for who, kw in (("local", {}), ("lan", {"environ_base": LAN}),
+                        ("owner", {"environ_base": LAN, "headers": {"Authorization": "Bearer " + OWNER}})):
+            if who == "owner":
+                os.environ["ACP_API_TOKEN"] = OWNER
+            got[who + " " + rule] = [send("HEAD", rule, **kw).status_code,
+                                     send("HEAD", rule, json=bodies.get(rule), **kw).status_code]
+            os.environ.pop("ACP_API_TOKEN", None)
+    return got
+
+assert send("POST", "/api/plans", json=plan("one", "One")).status_code == 201
+for rule in both:
+    send("GET", rule)
+before = stored()
+out = {"both": sorted(both), "bodies": sorted(bodies), "guarded": head_all()}
+out["same_when_guarded"] = stored() == before
+guard, m._write_guard = m._write_guard, lambda: None
+out["unguarded"] = head_all()
+out["same_when_unguarded"] = stored() == before
+m._write_guard = guard
+out["saved"] = {}
+for rule, methods in both.items():
+    was = stored()
+    send("PUT" if "PUT" in methods else "POST", rule, json=bodies.get(rule))
+    out["saved"][rule] = stored() != was
 print(json.dumps(out))
 '''
 
@@ -199,6 +301,19 @@ class TestEveryWriteRoute(unittest.TestCase):
             self.assertEqual(self.reached(case), set(), case)
             self.assertEqual({got[0] for got in self.out[case].values()}, {403}, case)
 
+    def test_only_routes_that_cannot_save_answer_every_reading_method(self):
+        saving = set(self.out["saving"])
+        self.assertIn("HEAD /api/plans/<plan_id>", saving)
+        self.assertIn("HEAD /ext-page-both", saving)
+        for case in ("head_local", "head_lan", "head_lan_bearer", "head_owner_bearer"):
+            self.assertEqual(self.reached(case), set(self.out[case]) - saving, case)
+            self.assertEqual({self.out[case][r][0] for r in saving}, {405}, case)
+        self.assertEqual(self.reached("head_owner_none"), set())
+
+    def test_an_extension_hook_sees_only_requests_that_passed(self):
+        """The cross-site and wrong-name walks add nothing to what it saw."""
+        self.assertEqual(set(self.out["hook_saw"]), set(OPEN_ROUTES))
+
     def test_an_owner_token_still_covers_every_request(self):
         self.assertEqual(self.reached("owner_none"), {"GET /login", "POST /login"})
         others = {got[0] for r, got in self.out["owner_none"].items() if not r.endswith(" /login")}
@@ -217,6 +332,24 @@ class TestEveryWriteRoute(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "Windows has no owner-only mode bits")
     def test_only_the_owner_can_read_the_file(self):
         self.assertEqual(self.out["mode"], 0o600)
+
+
+class TestReadingLeavesTheStoredFilesAlone(unittest.TestCase):
+
+    def test_reading_methods_never_reach_the_code_that_saves(self):
+        tmp = Path(tempfile.mkdtemp(prefix="acp-stores-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        out = json.loads(run_python(STORES, {
+            "ACP_DATA_DIR": str(tmp / "data"), "ACP_HOME": str(tmp / "home"),
+            "ACP_ACTIVITY_DB": str(tmp / "activity.sqlite")}))
+        self.assertEqual(out["both"], out["bodies"], "a new route that reads and saves needs a body here")
+        self.assertEqual({s for got in out["guarded"].values() for s in got}, {405})
+        self.assertTrue(out["same_when_guarded"])
+        # Without the check in front, each view still treats it as reading.
+        self.assertEqual({s for got in out["unguarded"].values() for s in got}, {200})
+        self.assertTrue(out["same_when_unguarded"])
+        # The same bodies do change every file when they are really saved.
+        self.assertEqual({r for r, changed in out["saved"].items() if not changed}, set())
 
 
 RUN_AS_SCRIPT = r'''
@@ -285,11 +418,35 @@ class TestMakingTheToken(unittest.TestCase):
 
     def test_a_blank_or_cut_short_file_is_replaced(self):
         self.file.parent.mkdir()
+        wait = mock.patch.object(app_module, "_TOKEN_WAIT_S", 0.05)
+        wait.start()
+        self.addCleanup(wait.stop)
         for content in (b"", b"abc\n", b"\xff\xfe\x00bad bytes in here"):
             self.file.write_bytes(content)
             token = self.start(HOST="0.0.0.0")
             self.assertGreaterEqual(len(token), 32, content)
             self.assertEqual(self.file.read_text(encoding="utf-8").strip(), token)
+
+    def test_copies_starting_together_agree_on_one_token(self):
+        for round_no in range(20):
+            path = self.tmp / f"round-{round_no}" / "access_token"
+            together = threading.Barrier(8)
+
+            def start(_):
+                together.wait(10)
+                return app_module.load_or_make_token(path)
+
+            with ThreadPoolExecutor(8) as pool:
+                tokens = set(pool.map(start, range(8)))
+            self.assertEqual(tokens, {path.read_text(encoding="utf-8").strip()})
+
+    def test_a_copy_waits_for_the_file_another_has_only_just_made(self):
+        self.file.parent.mkdir()
+        self.file.write_bytes(b"")
+        with mock.patch.object(app_module, "_TOKEN_WAIT_S", 10), \
+                mock.patch.object(app_module.time, "sleep",
+                                  side_effect=lambda s: self.file.write_text(TOKEN, encoding="utf-8")):
+            self.assertEqual(self.start(HOST="0.0.0.0"), TOKEN)
 
     def test_a_folder_acp_cannot_write_to_still_gets_a_token_and_a_warning(self):
         (self.tmp / "data").write_text("a file where the folder would go", encoding="utf-8")
@@ -298,7 +455,12 @@ class TestMakingTheToken(unittest.TestCase):
         self.assertIn("could not save the access token", "\n".join(logged.output))
 
 
-class TestChangingPlansFromAnotherDevice(unittest.TestCase):
+def plan_body(name):
+    return {"id": name, "project_name": name,
+            "target": {"name": name, "center_ra_deg": 100.0, "center_dec_deg": -30.0}}
+
+
+class PlansCase(unittest.TestCase):
     """The real views and the stored file, not markers."""
 
     def setUp(self):
@@ -317,15 +479,98 @@ class TestChangingPlansFromAnotherDevice(unittest.TestCase):
             self.addCleanup(p.stop)
         self.client = app.test_client()
 
-    def save(self, name, **kwargs):
-        return self.client.post("/api/plans", json={
-            "id": name, "project_name": name,
-            "target": {"name": name, "center_ra_deg": 100.0, "center_dec_deg": -30.0}}, **kwargs)
-
     def names(self):
         if not self.plans.exists():
             return []
         return [p["project_name"] for p in json.loads(self.plans.read_text(encoding="utf-8"))["plans"]]
+
+
+def docker_server(wsgi_app, port):
+    """The server the image's own command line starts, on this computer only."""
+    text = (Path(app_module.__file__).parent / "Dockerfile").read_text(encoding="utf-8")
+    command = json.loads(re.search(r"(?m)^CMD (\[.*\])$", text).group(1))[2]
+    argv = shlex.split(command.replace("$HOST", "127.0.0.1").replace("$PORT", str(port)))
+    assert argv[0] == "waitress-serve" and argv[-1] == "app:app", argv
+    options, _ = Adjustments.parse_args(argv[1:])
+    return waitress.create_server(wsgi_app, **{k: v for k, v in options.items()
+                                               if k not in ("help", "call")})
+
+
+class TestBehindAProxyOnTheSameComputer(PlansCase):
+    """Over a real socket, through the servers ACP ships with, because they
+    decide which of a proxy's headers the app gets to see."""
+
+    PROXIED = {"X-Forwarded-For": "203.0.113.9", "X-Forwarded-Host": "acp.example",
+               "X-Forwarded-Proto": "https"}
+
+    def each_server(self):
+        for make in (launcher.make_server, docker_server):
+            self.port = free_port()
+            server = make(app, self.port)
+
+            def serve(running=server):
+                # Closing the sockets from outside ends the loop with an error.
+                with contextlib.suppress(OSError):
+                    running.run()
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            try:
+                yield make.__name__
+            finally:
+                launcher.close_server(server)
+                thread.join(10)
+
+    def send(self, path, body, headers, ctype="application/json"):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("POST", path, body, {"Content-Type": ctype, **headers})
+            resp = conn.getresponse()
+            return resp.status, dict(resp.getheaders()), resp.read().decode("utf-8")
+        finally:
+            conn.close()
+
+    def save_through(self, name, headers):
+        return self.send("/api/plans", json.dumps(plan_body(name)), headers)
+
+    def sign_in(self, headers):
+        return self.send("/login", f"token={TOKEN}&next=/", headers,
+                         "application/x-www-form-urlencoded")
+
+    def test_a_visitor_the_proxy_passed_on_is_not_this_computer(self):
+        for server in self.each_server():
+            for name, value in {**self.PROXIED, "X-Real-IP": "203.0.113.9",
+                                "Forwarded": "for=203.0.113.9"}.items():
+                status, _, body = self.save_through("refused", {name: value})
+                self.assertEqual((status, json.loads(body)["code"]), (403, "sign_in_needed"), name)
+            self.assertNotIn("refused", self.names())
+            # Someone really at this computer sends none of them.
+            self.assertEqual(self.save_through(server, {})[0], 201)
+            self.assertIn(server, self.names())
+
+    def test_signing_in_works_when_the_proxy_sends_its_own_name(self):
+        for server in self.each_server():
+            headers = {**self.PROXIED, "Origin": "https://acp.example"}
+            status, got, _ = self.sign_in(headers)
+            self.assertEqual(status, 302)
+            self.assertIn("Secure", got["Set-Cookie"])
+            cookie = {"Cookie": got["Set-Cookie"].split(";")[0]}
+            self.assertEqual(self.save_through(server, {**headers, **cookie})[0], 201)
+            self.assertIn(server, self.names())
+
+    def test_a_proxy_that_hides_its_name_gets_a_page_that_says_what_to_set(self):
+        for _ in self.each_server():
+            status, got, body = self.sign_in({"Origin": "https://acp.example"})
+            self.assertEqual(status, 403)
+            self.assertNotIn("Set-Cookie", got)
+            self.assertIn("X-Forwarded-Host", body)
+            self.assertIn('name="token"', body)
+
+
+class TestChangingPlansFromAnotherDevice(PlansCase):
+
+    def save(self, name, **kwargs):
+        return self.client.post("/api/plans", json=plan_body(name), **kwargs)
 
     def test_a_refused_save_stores_nothing_and_says_what_to_do(self):
         self.assertEqual(self.save("first").status_code, 201)
