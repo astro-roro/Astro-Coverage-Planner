@@ -25,7 +25,7 @@ astroquery==0.4.11
 mocpy==0.21.0
 xisf==1.0.1
 waitress==3.0.2
-croniter==6.2.4
+croniter==8.0.1
 paramiko==5.1.0
 tzdata==2026.6; sys_platform == "win32"
 
@@ -44,7 +44,7 @@ certifi==2026.10.23
 cffi==2.1.1
 charset-normalizer==3.5.2
 click==8.5.1
-cryptography==50.0.2
+cryptography==51.0.1
 html5lib==1.1
 idna==3.20
 invoke==3.0.3
@@ -61,7 +61,7 @@ packaging==26.3
 pycparser==3.12
 pyerfa==2.0.1.5
 pynacl==1.6.2
-python-dateutil==3.0.0
+python-dateutil==4.0.0
 pyvo==1.10.0
 pyyaml==6.0.3
 requests==2.34.2
